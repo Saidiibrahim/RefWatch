@@ -30,6 +30,16 @@ The [Claude review job](../../../.github/workflows/claude-code-review.yml) runs 
 
 Keep `CLAUDE_CODE_OAUTH_TOKEN` in the `claude-review` GitHub Actions environment. Restrict that environment to `refs/pull/*/merge`. Renew the token through the [official subscription flow](https://code.claude.com/docs/en/authentication#generate-a-long-lived-token) and update that environment secret only. The separate mention workflow reads the repository secret. Verify that the check passes on the latest commit and the completed review reports findings or explicitly clears the change. A progress comment alone leaves the review unverified.
 
+## Secret scanning
+
+The [secret scan](../../../.github/workflows/secret-scan.yml) checks the full `base..head` range of a pull request and `before..after` for a branch push. It uses the event commit IDs because the first page of the GitHub commits API missed the end of a large pull request. The job verifies the Gitleaks 8.30.1 archive checksum and redacts findings.
+
+Git walks all parent links in the range. For two-parent merges, it compares the recorded merge with Git's automatic result. This checks manual edits while keeping changes from each branch attached to the original commit. If any merge has more than two parents, Git compares merge commits to their first parent and still walks all branches.
+
+For a new branch or a force push whose old tip is unavailable, the comparison starts at the default branch. If the default branch itself has no previous tip available, the scan covers all history reachable from the new tip. An empty range still checks the tip patch. Deleting a branch has no new commit to scan. Missing expected commits fail the job.
+
+Compare the logged range and its commit count with the scanner output. Gitleaks can report fewer commits for deletion-only changes, empty commits or automatic merges with no added lines. To repeat a PR check locally with current refs, use the merge mode printed by the job, normally `gitleaks git --redact=100 --log-opts="--diff-merges=remerge origin/main..HEAD" .`. Keep any finding details private.
+
 ## Verification matrix
 
 | Surface | Verified environment | Pilot evidence still needed |
