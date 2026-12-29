@@ -20,12 +20,7 @@ enum BackendQuery {
       cursor.addingTimeInterval(-collectionSafetyOverlap))
   }
 
-  static func shouldApplyCollectionRow(
-    updatedAt remoteUpdatedAt: Date,
-    over localUpdatedAt: Date?,
-    localNeedsRemoteSync: Bool = false) -> Bool
-  {
-    guard !localNeedsRemoteSync else { return false }
+  static func shouldApplyCollectionRow(updatedAt remoteUpdatedAt: Date, over localUpdatedAt: Date?) -> Bool {
     guard let localUpdatedAt else { return true }
     return remoteUpdatedAt > localUpdatedAt
   }

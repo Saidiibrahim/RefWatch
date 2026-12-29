@@ -51,7 +51,7 @@ final class BackendMatchHistoryRepository: WatchMatchHistoryStoring, MatchHistor
   private var pendingDeletions: Set<UUID> = []
   private var blockedOperations: Set<UUID> = []
   private var retryMetadata: [UUID: MatchSyncPushMetadata] = [:]
-  private var remoteCursor: Date? = BackendQuery.initialCollectionSyncFloor
+  private var remoteCursor = BackendQuery.initialCollectionSyncFloor
 
   init(
     store: SwiftDataMatchHistoryStore,
@@ -553,9 +553,12 @@ extension BackendMatchHistoryRepository {
 
     var changed: [UUID] = []
     var retainedConflict = false
+    var newest = self.remoteCursor
+    var firstDeferred: Date?
     do {
       for bundle in remoteBundles {
         let remote = bundle.match
+        newest = max(newest, remote.updatedAt)
         let existing = try store.fetchRecord(id: remote.id)
         if let existing, !belongsTo(existing, owner: ownerUUID) { continue }
         if let deletedAt = remote.deletedAt {
@@ -584,8 +587,15 @@ extension BackendMatchHistoryRepository {
         } else if let record = existing {
           guard record.deletedAt == nil, BackendQuery.shouldApplyCollectionRow(
             updatedAt: remote.updatedAt,
-            over: record.remoteUpdatedAt,
-            localNeedsRemoteSync: record.needsRemoteSync) else { continue }
+            over: record.remoteUpdatedAt) else { continue }
+          if record.needsRemoteSync {
+            // A delayed upload receipt may make this edit eligible on the next pull.
+            // Saved recovery copies stay local and must not hold back the cursor.
+            if record.recoveryReason == nil {
+              firstDeferred = min(firstDeferred ?? remote.updatedAt, remote.updatedAt)
+            }
+            continue
+          }
           record.payload = try SwiftDataMatchHistoryStore.encode(makeCompletedMatch(from: bundle))
           record.completedAt = remote.completedAt
           record.homeTeam = remote.homeTeamName
@@ -612,6 +622,7 @@ extension BackendMatchHistoryRepository {
       throw error
     }
 
+    self.remoteCursor = max(self.remoteCursor, firstDeferred ?? newest)
     if !changed.isEmpty {
       for id in changed {
         pendingPushes.remove(id)
@@ -624,9 +635,6 @@ extension BackendMatchHistoryRepository {
       NotificationCenter.default.post(name: .matchHistoryDidChange, object: nil)
     }
 
-    if let maxDate = remoteBundles.map(\.match.updatedAt).max() {
-      self.remoteCursor = max(self.remoteCursor ?? maxDate, maxDate)
-    }
     self.publishSyncStatus()
   }
 }

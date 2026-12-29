@@ -263,6 +263,47 @@ final class BackendCollectionCursorTests: XCTestCase {
     withExtendedLifetime(repository) {}
   }
 
+  func testMatchPull_replaysNewerEditDeferredWhileUploadReceiptWasInFlight() async throws {
+    let auth = CollectionCursorAuthStub(ownerId: ownerId)
+    let store = try SwiftDataMatchHistoryStore(
+      container: makeContainer(Schema([CompletedMatchRecord.self])), auth: auth)
+    let local = self.completedMatch(home: "Local", away: "Away")
+    try store.save(local)
+    let otherID = UUID()
+    let newest = self.remoteChangeAt.addingTimeInterval(BackendQuery.collectionSafetyOverlap + 60)
+    let remote = MatchQueueRemoteSpy()
+    let receipts = AsyncStream<Date>.makeStream()
+    defer { receipts.continuation.finish() }
+    remote.uploadReceipts = receipts.stream
+    remote.remoteBundles = [
+      self.remoteMatch(id: local.id, updatedAt: self.remoteChangeAt),
+      self.remoteMatch(id: otherID, updatedAt: newest),
+    ]
+    let repository = BackendMatchHistoryRepository(
+      store: store, authStateProvider: auth, api: remote, backlog: EmptyMatchBacklog(), pullInterval: 3600)
+
+    try await waitUntil {
+      remote.uploads.count == 1 && (try? store.fetchRecord(id: otherID)?.remoteUpdatedAt) == newest
+    }
+    let record = try XCTUnwrap(store.fetchRecord(id: local.id))
+    XCTAssertTrue(record.needsRemoteSync)
+    XCTAssertEqual(record.homeTeam, "Local")
+
+    receipts.continuation.yield(self.cachedAt)
+    try await self.waitUntil { !record.needsRemoteSync && record.remoteUpdatedAt == self.cachedAt }
+    XCTAssertTrue(repository.requestManualSync())
+    try await self.waitUntil { remote.fetchCursors.count == 2 }
+    XCTAssertEqual(remote.fetchCursors[1], BackendQuery.collectionPullCursor(from: self.remoteChangeAt))
+    try await self.waitUntil { record.remoteUpdatedAt == self.remoteChangeAt }
+    XCTAssertEqual(record.homeTeam, "Edited elsewhere")
+    XCTAssertEqual(try store.fetchRecord(id: otherID)?.remoteUpdatedAt, newest)
+
+    XCTAssertTrue(repository.requestManualSync())
+    try await self.waitUntil { remote.fetchCursors.count == 3 }
+    XCTAssertEqual(remote.fetchCursors[2], BackendQuery.collectionPullCursor(from: newest))
+    XCTAssertEqual(remote.uploads.count, 1)
+  }
+
   func testRemoteTombstonePreventsDelayedWatchResultOnFreshPhone() async throws {
     let auth = CollectionCursorAuthStub(ownerId: ownerId)
     let store = SwiftDataMatchHistoryStore(
@@ -343,11 +384,19 @@ final class BackendCollectionCursorTests: XCTestCase {
     let pending = try XCTUnwrap(original.pendingUpload)
     repository = nil
     store = try openStore()
+    let otherID = UUID()
+    let newest = self.remoteChangeAt.addingTimeInterval(BackendQuery.collectionSafetyOverlap + 60)
+    remote.remoteBundles = [
+      self.remoteMatch(id: snapshot.id, updatedAt: self.remoteChangeAt),
+      self.remoteMatch(id: otherID, updatedAt: newest),
+    ]
     let reopened = BackendMatchHistoryRepository(
       store: store, authStateProvider: auth, api: remote, backlog: EmptyMatchBacklog())
-    let fetches = remote.fetchCount
+    try await self.waitUntil { (try? store.fetchRecord(id: otherID)?.remoteUpdatedAt) == newest }
+    let fetches = remote.fetchCursors.count
     XCTAssertTrue(reopened.requestManualSync())
-    try await waitUntil { remote.fetchCount > fetches }
+    try await self.waitUntil { remote.fetchCursors.count > fetches }
+    XCTAssertEqual(remote.fetchCursors[fetches], BackendQuery.collectionPullCursor(from: newest))
     XCTAssertEqual(remote.uploads.count, 1)
     let recovery = try XCTUnwrap(reopened.recoverySummaries().first)
     XCTAssertEqual(recovery.id, snapshot.id)
@@ -374,6 +423,10 @@ final class BackendCollectionCursorTests: XCTestCase {
   }
 
   private func remoteMatchTombstone(id: UUID) -> MatchRemoteContract.RemoteMatchBundle {
+    self.remoteMatch(id: id, updatedAt: self.remoteChangeAt, deletedAt: self.remoteChangeAt)
+  }
+
+  private func remoteMatch(id: UUID, updatedAt: Date, deletedAt: Date? = nil) -> MatchRemoteContract.RemoteMatchBundle {
     return MatchRemoteContract.RemoteMatchBundle(
       match: .init(
         id: id,
@@ -390,7 +443,7 @@ final class BackendCollectionCursorTests: XCTestCase {
         venueId: nil,
         venueName: nil,
         homeTeamId: nil,
-        homeTeamName: "Deleted",
+        homeTeamName: deletedAt == nil ? "Edited elsewhere" : "Deleted",
         awayTeamId: nil,
         awayTeamName: "Elsewhere",
         extraTimeEnabled: false,
@@ -401,8 +454,8 @@ final class BackendCollectionCursorTests: XCTestCase {
         awayScore: 0,
         finalScore: nil,
         sourceDeviceId: nil,
-        updatedAt: remoteChangeAt,
-        deletedAt: remoteChangeAt),
+        updatedAt: updatedAt,
+        deletedAt: deletedAt),
       periods: [],
       events: [],
       metrics: nil)
@@ -747,12 +800,10 @@ final class BackendCollectionCursorTests: XCTestCase {
     XCTAssertTrue(BackendQuery.shouldApplyCollectionRow(
       updatedAt: pushReceiptAt,
       over: remoteChangeAt))
-    XCTAssertFalse(BackendQuery.shouldApplyCollectionRow(
-      updatedAt: pushReceiptAt,
-      over: cachedAt,
-      localNeedsRemoteSync: true))
   }
+}
 
+extension BackendCollectionCursorTests {
   private func makeContainer(_ schema: Schema) throws -> ModelContainer {
     let configuration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
     return try ModelContainer(for: schema, configurations: [configuration])
@@ -1021,7 +1072,8 @@ private final class MatchQueueRemoteSpy: MatchRemoteServing {
   var uploads: [MatchRemoteContract.PendingUpload] = []
   var deletedIDs: [UUID] = []
   var remoteBundles: [MatchRemoteContract.RemoteMatchBundle] = []
-  var fetchCount = 0
+  var fetchCursors: [Date?] = []
+  var uploadReceipts: AsyncStream<Date>?
 
   func ingestMatchBundle(_ upload: MatchRemoteContract.PendingUpload) async throws -> MatchRemoteContract.SyncResult {
     uploads.append(upload)
@@ -1031,14 +1083,20 @@ private final class MatchQueueRemoteSpy: MatchRemoteServing {
     if waitingForSchedule && upload.request.match.scheduledMatchId != nil {
       throw BackendAPIError.forbidden(message: "forbidden_reference")
     }
+    if let uploadReceipts {
+      for await date in uploadReceipts {
+        return .init(matchId: upload.request.match.id, updatedAt: date)
+      }
+      throw CancellationError()
+    }
     return .init(matchId: upload.request.match.id, updatedAt: Date())
   }
 
-  func fetchMatchBundles(ownerId _: UUID, updatedAfter _: Date?) async throws
+  func fetchMatchBundles(ownerId _: UUID, updatedAfter: Date?) async throws
     -> [MatchRemoteContract.RemoteMatchBundle]
   {
-    fetchCount += 1
-    return remoteBundles
+    self.fetchCursors.append(updatedAfter)
+    return self.remoteBundles.filter { $0.match.updatedAt >= (updatedAfter ?? .distantPast) }
   }
 
   func deleteMatch(id: UUID) async throws {

@@ -15,6 +15,25 @@ final class BackendAPIClientTests: XCTestCase {
   private let environment = BackendEnvironment(
     baseURL: URL(string: "https://api.refwatch.test")!, workOSClientId: "client_UnitTest")
 
+  func testDeleteMatch_onlyAcknowledgesTheExpectedMissingMatchResponse() async throws {
+    let id = UUID()
+    let missing = BackendTransportSpy(status: 404, body: Data(#"{"error":"not_found"}"#.utf8))
+    try await BackendMatchRepositoryAPI(client: self.makeClient(transport: missing)).deleteMatch(id: id)
+    XCTAssertEqual(missing.lastRequest?.httpMethod, "DELETE")
+    XCTAssertEqual(missing.lastRequest?.url?.path, "/api/matches/\(id.uuidString)")
+
+    for (status, code) in [(404, "unexpected_route"), (503, "not_found")] {
+      let body = try JSONSerialization.data(withJSONObject: ["error": code])
+      let transport = BackendTransportSpy(status: status, body: body)
+      do {
+        try await BackendMatchRepositoryAPI(client: self.makeClient(transport: transport)).deleteMatch(id: id)
+        XCTFail("An unexpected response must leave the deletion pending")
+      } catch {
+        XCTAssertEqual(error as? BackendAPIError, .server(status: status, message: code))
+      }
+    }
+  }
+
   func testCollectionUpload_whenReceiptNamesAnotherOwnerOrRow_rejectsIt() async throws {
     let id = UUID()
     let owner = UUID()
