@@ -24,6 +24,12 @@ Use Xcode’s **RefWatchiOS** and **RefWatch Watch App** schemes for app tests. 
 
 The [API workflow](../../../.github/workflows/api.yml) checks the shared Hono routes on loopback Node and local Workers with generated WorkOS sessions and synthetic AI responses. PostgreSQL 18 is the verified local version. Use `npm run test:db` from `api/` for schema, restore, and database-specific contracts. [API commands](../../../api/README.md)
 
+## Pull request review
+
+The [Claude review job](../../../.github/workflows/claude-code-review.yml) runs on ready, same-repository pull requests from owners, members and collaborators. It prepares a file list and patch locally so large changes can be reviewed without fetching a truncated diff. Claude can read the checkout and post feedback. The job has no permission to push code.
+
+Keep `CLAUDE_CODE_OAUTH_TOKEN` in the `claude-review` GitHub Actions environment. Restrict that environment to `refs/pull/*/merge`. Renew the token through the [official subscription flow](https://code.claude.com/docs/en/authentication#generate-a-long-lived-token) and update that environment secret only. The separate mention workflow reads the repository secret. Verify that the check passes on the latest commit and the completed review reports findings or explicitly clears the change. A progress comment alone leaves the review unverified.
+
 ## Verification matrix
 
 | Surface | Verified environment | Pilot evidence still needed |
