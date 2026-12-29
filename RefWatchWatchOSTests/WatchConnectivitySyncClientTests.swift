@@ -38,6 +38,9 @@ struct WatchConnectivitySyncClientTests {
     let key = try #require(WatchMatchDelivery.Key(snapshot: result))
 
     try initialClient.sendCompletedMatch(result)
+    var replay = result
+    replay.match.homeScore += 1
+    try initialClient.sendCompletedMatch(replay)
     #expect(firstSession.fileTransfers.isEmpty)
 
     let relaunchedSession = MockWCSession()
@@ -51,6 +54,7 @@ struct WatchConnectivitySyncClientTests {
     let loaded = try WatchMatchDelivery.decode(Data(contentsOf: firstFile))
     #expect(loaded.id == result.id)
     #expect(loaded.ownerId == result.ownerId)
+    #expect(loaded.match.homeScore == result.match.homeScore)
     relaunched.flushCompletedMatches()
     #expect(relaunchedSession.fileTransfers.count == 1)
 

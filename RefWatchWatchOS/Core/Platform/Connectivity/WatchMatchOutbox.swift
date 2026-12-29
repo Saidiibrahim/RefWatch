@@ -18,6 +18,7 @@ struct WatchMatchOutbox {
     try FileManager.default.createDirectory(
       at: destination.deletingLastPathComponent(),
       withIntermediateDirectories: true)
+    // Retries of a frozen completion keep the first snapshot until the phone acknowledges it.
     if FileManager.default.fileExists(atPath: destination.path) {
       return
     }
