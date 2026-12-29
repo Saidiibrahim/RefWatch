@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { localDatabaseURL } from "./localDatabase";
@@ -10,6 +11,8 @@ roleURL.username = role;
 const worker = new Pool({ connectionString: roleURL.href });
 const activate = "insert into workos_activation (client_id, issuer, environment) values ($1,$2,'local')";
 const provision = "insert into app_users (workos_client_id, workos_user_id) values ($1,$2)";
+const activateTarget = readFileSync(new URL("../operations/activate-workos.sql", import.meta.url), "utf8");
+const admitSubject = readFileSync(new URL("../operations/admit-subject.sql", import.meta.url), "utf8");
 
 beforeAll(async () => {
   await admin.query(`create role ${role} login`);
@@ -39,6 +42,56 @@ describe("operator-only admission on the expanded schema", () => {
       await session.query("rollback");
       session.release();
     }
+  });
+
+  it("binds operator activation and admission to the sole reviewed marker and exact WorkOS app", async () => {
+    const session = await admin.connect();
+    const target = ["reviewed-marker", "reviewed-branch", "staging", clientId, issuer];
+    const drift = ["other-marker", "other-branch", "production", "client_Other", issuer + "Other"]
+      .map((value, index) => target.with(index, value));
+    const marker = "insert into runtime_database_markers (marker,branch_id,environment) values ($1,$2,$3)";
+    try {
+      await session.query("begin isolation level read committed");
+      expect((await session.query(activateTarget, target)).rowCount).toBe(0);
+      await session.query(marker, target.slice(0, 3));
+      for (const different of drift.slice(0, 3)) {
+        expect((await session.query(activateTarget, different)).rowCount).toBe(0);
+      }
+      await session.query("savepoint ambiguous");
+      await session.query(marker, drift[0]!.slice(0, 3));
+      expect((await session.query(activateTarget, target)).rowCount).toBe(0);
+      await session.query("rollback to ambiguous");
+      expect((await session.query(activateTarget, target)).rowCount).toBe(1);
+      await session.query("savepoint extra_marker");
+      await session.query(marker, drift[0]!.slice(0, 3));
+      expect((await session.query(admitSubject, [...target, alice])).rowCount).toBe(0);
+      await session.query("rollback to extra_marker");
+      for (const different of drift) {
+        expect((await session.query(admitSubject, [...different, alice])).rowCount).toBe(0);
+      }
+      await session.query("savepoint unsealed");
+      await session.query("alter table mutation_ledger_epochs drop constraint mutation_ledger_epochs_capture_retired_check");
+      expect((await session.query(admitSubject, [...target, alice])).rowCount).toBe(0);
+      await session.query("rollback to unsealed");
+      const admitted = await session.query(admitSubject, [...target, alice]);
+      expect(admitted.rowCount).toBe(1);
+      const id = admitted.rows[0].id;
+      expect((await session.query("select email, email_verified from app_users where id=$1", [id])).rows)
+        .toEqual([{ email: null, email_verified: null }]);
+      await session.query("update app_users set access_revoked_at=now() where id=$1", [id]);
+      await session.query("savepoint duplicate");
+      await expect(session.query(admitSubject, [...target, alice])).rejects.toMatchObject({ code: "23505" });
+      await session.query("rollback to duplicate");
+      expect((await session.query("select id from app_users where access_revoked_at is not null")).rows).toEqual([{ id }]);
+      await session.query(`insert into workos_events (client_id,event_id,subject,kind,payload_hash)
+        values ($1,'event_BeforeInvite','user_Removed','user.deleted',repeat('b',64))`, [clientId]);
+      await expect(session.query(admitSubject, [...target, "user_Removed"])).rejects.toThrow(/previously deleted/);
+    } finally {
+      await session.query("rollback");
+      session.release();
+    }
+    await expect(worker.query(activateTarget, target)).rejects.toMatchObject({ code: "42501" });
+    await expect(worker.query(admitSubject, [...target, alice])).rejects.toMatchObject({ code: "42501" });
   });
 
   it("refuses broad read/write roles, admission, marker changes and identity edits as the Worker", async () => {

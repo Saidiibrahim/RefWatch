@@ -52,10 +52,13 @@ async function main() {
     phase = "admitting the test identity";
     await db.query("insert into runtime_database_markers (marker, branch_id, environment) values ($1,$2,$3)",
       [target.marker, target.branchId, target.environment]);
-    await db.query("insert into workos_activation (client_id, issuer, environment) values ($1,$2,$3)",
-      [client, issuer, target.environment]);
-    await db.query("insert into app_users (workos_client_id, workos_user_id, email_verified) values ($1,$2,true)",
-      [client, subject]);
+    const params = [target.marker, target.branchId, target.environment, client, issuer];
+    const activate = await readFile(new URL("../operations/activate-workos.sql", import.meta.url), "utf8");
+    const admit = await readFile(new URL("../operations/admit-subject.sql", import.meta.url), "utf8");
+    if ((await db.query(activate, params)).rowCount !== 1 ||
+        (await db.query(admit, [...params, subject])).rowCount !== 1) {
+      throw new Error("Local sandbox identity does not match the target");
+    }
   } finally {
     await db.end();
   }
