@@ -1,11 +1,12 @@
 // RefWatch Configuration Template
 // ================================
-// Copy this file to Config.xcconfig and fill in your values.
+// For physical devices, copy to Config.xcconfig and fill in your values.
+// Simulator builds can use Base.xcconfig without a local file.
 // DO NOT COMMIT Config.xcconfig - it contains your personal identifiers.
 //
 // Run ./scripts/setup.sh to generate this file interactively.
 
-// Include secrets if present (optional for local builds without cloud features)
+// Optional public production app configuration. Keep server credentials out.
 #include? "Secrets.xcconfig"
 
 // Apple Developer Team ID
@@ -19,11 +20,10 @@ BUNDLE_ID_PREFIX = com.yourcompany
 
 // App Group Identifier
 // Used for sharing data between the watch app and widgets.
-// Must match the App Group you create in Apple Developer portal.
-// Format: group.<your-identifier>.refwatch
-APP_GROUP_ID = group.yourcompany.refwatch
+// Register the same group for the Watch app and widget. Preserve the installed
+// group during upgrades so the Watch can still read its library and outbox.
+APP_GROUP_ID = group.refwatch.shared
 
 // URL Scheme
-// Used for deep linking from widgets to the app.
-// Can usually be left as 'refwatch' unless you need a unique scheme.
+// iPhone deep links only. Watch links and the WorkOS callback are separate.
 URL_SCHEME = refwatch

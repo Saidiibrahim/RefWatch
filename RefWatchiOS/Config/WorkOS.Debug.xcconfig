@@ -1,2 +1,2 @@
-#include? "Config.xcconfig"
+#include "Base.xcconfig"
 #include? "WorkOS.Staging.local.xcconfig"

@@ -37,6 +37,7 @@ The owner chose an invitation-only pilot for 5–10 referees starting a new seas
 - [x] 04 implemented admission, lifecycle, access revocation, deletion requests and fulfillment, and exercised local recovery. Created the isolated WorkOS project and one verified email/password account. Exercised the native callback and Worker with real sessions locally. Verified the isolated cloud Worker denies protected use while unconfigured.
 - [x] 05 removed the old provider client, duplicate functions, cutover operators and launcher pages from this branch. Consolidated the iPhone sync queues and protected pending work during sign-out.
 - [x] 06 removed capture and delivery code, sealed the schema, measured writes and rehearsed optional trigger removal on disposable targets.
+- [x] During [PR 37](https://github.com/Saidiibrahim/RefWatch/pull/37), removed the simulator dependency on a private signing file and reconciled Watch and widget storage with the App Group used for signing. See the [configuration checks](evidence/successor.md#apple-configuration-review).
 - [ ] 04 bind a restricted managed database and webhook secret, verify real lifecycle delivery and invitations, prove backup recovery and read-only fallback, then check signed paired devices and observe the limited pilot.
 - [ ] 05–06 inventory outstanding deliveries and required retention at retirement time. Retire old live jobs, triggers and infrastructure only after managed recovery and the fallback window are proven. Track dependencies in [the debt register](../../tech-debt-tracker.md).
 

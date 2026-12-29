@@ -91,10 +91,9 @@ The WorkOS candidate is in closed preparation for an invited pilot. Live WorkOS 
 
 ### Apple apps
 
-1. Run `./scripts/setup.sh` to generate the ignored local `RefWatchiOS/Config/Config.xcconfig`. Match the local watch and widget app group entitlements to the configured group for physical-device builds.
-2. Open `RefWatch.xcodeproj`. Select **RefWatchiOS** or **RefWatch Watch App** and choose the matching simulator or device.
-3. For live sign-in from a Debug build, set `WORKOS_STAGING_CLIENT_ID` and `BACKEND_STAGING_API_BASE_URL` together in the ignored `RefWatchiOS/Config/WorkOS.Staging.local.xcconfig`. The callback is `ai.ibby.refwatch://auth/callback`. Consult the release procedure for the approved target and admission steps.
-4. On the iPhone simulator, keep local signing enabled to exercise WorkOS Keychain storage. If no development signing identity is configured, use `CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=-` and a local bundle prefix. A physical-device build uses the normal team and provisioning settings.
+1. Open `RefWatch.xcodeproj`, select **RefWatchiOS** or **RefWatch Watch App** and choose an installed simulator. [Base.xcconfig](RefWatchiOS/Config/Base.xcconfig) supplies simulator defaults. The Watch can time a match offline. The iPhone shows a setup message until sign-in is configured.
+2. For iPhone sign-in in Debug, use the [sandbox launcher](api/README.md#sign-in-with-the-sandbox-account) on a configured Mac or set `WORKOS_STAGING_CLIENT_ID` and `BACKEND_STAGING_API_BASE_URL` together in the ignored `RefWatchiOS/Config/WorkOS.Staging.local.xcconfig`. The callback is `ai.ibby.refwatch://auth/callback`. Keep simulator signing enabled for Keychain access.
+3. For physical devices, run `./scripts/setup.sh` to supply the team, bundle prefix and registered App Group. The Watch and widget use the same group for signing and storage. Preserve the installed group during upgrades. See [installation](docs/references/getting-started/installation.md).
 
 Production iPhone configuration supplies only the public `WORKOS_CLIENT_ID` and `BACKEND_API_BASE_URL`. See the [xcconfig example](RefWatchiOS/Config/Secrets.example.xcconfig) for URL syntax. Keep database credentials, WorkOS keys and webhook secrets, and OpenAI keys outside iOS configuration.
 

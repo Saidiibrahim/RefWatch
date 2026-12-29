@@ -122,7 +122,7 @@
 		96B8129E2E67CDA500B23EC0 /* RefWatchiOSTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = RefWatchiOSTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		96B812AE2E67CDA500B23EC0 /* RefWatchiOSUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = RefWatchiOSUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		96B8C0DE2E67CDA500B23EC0 /* RefWatchiOS/Config/Secrets.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = RefWatchiOS/Config/Secrets.xcconfig; sourceTree = "<group>"; };
-		96B8C0DF2E67CDA500B23EC0 /* RefWatchiOS/Config/Config.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = RefWatchiOS/Config/Config.xcconfig; sourceTree = "<group>"; };
+		96B8C0DF2E67CDA500B23EC0 /* RefWatchiOS/Config/Base.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = RefWatchiOS/Config/Base.xcconfig; sourceTree = "<group>"; };
 		96BBA35A2E77B887000A67FC /* CircularView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CircularView.swift; sourceTree = "<group>"; };
 		96BBA35B2E77B887000A67FC /* Previews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Previews.swift; sourceTree = "<group>"; };
 		96BBA35C2E77B887000A67FC /* RectangularView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RectangularView.swift; sourceTree = "<group>"; };
@@ -168,6 +168,7 @@
 			membershipExceptions = (
 				AGENTS.md,
 				Config/AGENTS.md,
+				Config/Base.xcconfig,
 				Config/Config.example.xcconfig,
 				Config/Config.xcconfig,
 				Config/Secrets.example.xcconfig,
@@ -402,7 +403,7 @@
 			isa = PBXGroup;
 			children = (
 				96B8C0DE2E67CDA500B23EC0 /* RefWatchiOS/Config/Secrets.xcconfig */,
-				96B8C0DF2E67CDA500B23EC0 /* RefWatchiOS/Config/Config.xcconfig */,
+				96B8C0DF2E67CDA500B23EC0 /* RefWatchiOS/Config/Base.xcconfig */,
 				C1E2A1052F10000100C1E2A1 /* RefWatchiOS/Config/WorkOS.Debug.xcconfig */,
 				96FCD2002EA0C10100AB0001 /* RefWatchiOS/Core/Platform/Connectivity/AggregateDeltaApplying.swift */,
 				96FCD2012EA0C10100AB0002 /* RefWatchiOS/Core/Platform/Connectivity/AggregateDeltaAckStore.swift */,
@@ -999,7 +1000,7 @@
 		};
 		964A4D982D32234B00D08376 /* Debug */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = 96B8C0DF2E67CDA500B23EC0 /* RefWatchiOS/Config/Config.xcconfig */;
+			baseConfigurationReference = 96B8C0DF2E67CDA500B23EC0 /* RefWatchiOS/Config/Base.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
@@ -1053,7 +1054,7 @@
 		};
 		964A4D992D32234B00D08376 /* Release */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = 96B8C0DF2E67CDA500B23EC0 /* RefWatchiOS/Config/Config.xcconfig */;
+			baseConfigurationReference = 96B8C0DF2E67CDA500B23EC0 /* RefWatchiOS/Config/Base.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
@@ -1108,7 +1109,7 @@
 		};
 		964A4D9F2D32234B00D08376 /* Debug */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = 96B8C0DF2E67CDA500B23EC0 /* RefWatchiOS/Config/Config.xcconfig */;
+			baseConfigurationReference = 96B8C0DF2E67CDA500B23EC0 /* RefWatchiOS/Config/Base.xcconfig */;
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
@@ -1129,7 +1130,7 @@
 		};
 		964A4DA02D32234B00D08376 /* Release */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = 96B8C0DF2E67CDA500B23EC0 /* RefWatchiOS/Config/Config.xcconfig */;
+			baseConfigurationReference = 96B8C0DF2E67CDA500B23EC0 /* RefWatchiOS/Config/Base.xcconfig */;
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
@@ -1151,7 +1152,7 @@
 		};
 		964A4DA22D32234B00D08376 /* Debug */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = 96B8C0DF2E67CDA500B23EC0 /* RefWatchiOS/Config/Config.xcconfig */;
+			baseConfigurationReference = 96B8C0DF2E67CDA500B23EC0 /* RefWatchiOS/Config/Base.xcconfig */;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
@@ -1171,7 +1172,7 @@
 		};
 		964A4DA32D32234B00D08376 /* Release */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = 96B8C0DF2E67CDA500B23EC0 /* RefWatchiOS/Config/Config.xcconfig */;
+			baseConfigurationReference = 96B8C0DF2E67CDA500B23EC0 /* RefWatchiOS/Config/Base.xcconfig */;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
@@ -1232,7 +1233,7 @@
 		};
 		96B812782E67CDA500B23EC0 /* Release */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = 96B8C0DF2E67CDA500B23EC0 /* RefWatchiOS/Config/Config.xcconfig */;
+			baseConfigurationReference = 96B8C0DF2E67CDA500B23EC0 /* RefWatchiOS/Config/Base.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
@@ -1274,7 +1275,7 @@
 		};
 		96B812A42E67CDA500B23EC0 /* Debug */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = 96B8C0DF2E67CDA500B23EC0 /* RefWatchiOS/Config/Config.xcconfig */;
+			baseConfigurationReference = 96B8C0DF2E67CDA500B23EC0 /* RefWatchiOS/Config/Base.xcconfig */;
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
@@ -1297,7 +1298,7 @@
 		};
 		96B812A52E67CDA500B23EC0 /* Release */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = 96B8C0DF2E67CDA500B23EC0 /* RefWatchiOS/Config/Config.xcconfig */;
+			baseConfigurationReference = 96B8C0DF2E67CDA500B23EC0 /* RefWatchiOS/Config/Base.xcconfig */;
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
@@ -1321,7 +1322,7 @@
 		};
 		96B812B22E67CDA500B23EC0 /* Debug */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = 96B8C0DF2E67CDA500B23EC0 /* RefWatchiOS/Config/Config.xcconfig */;
+			baseConfigurationReference = 96B8C0DF2E67CDA500B23EC0 /* RefWatchiOS/Config/Base.xcconfig */;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
@@ -1341,7 +1342,7 @@
 		};
 		96B812B32E67CDA500B23EC0 /* Release */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = 96B8C0DF2E67CDA500B23EC0 /* RefWatchiOS/Config/Config.xcconfig */;
+			baseConfigurationReference = 96B8C0DF2E67CDA500B23EC0 /* RefWatchiOS/Config/Base.xcconfig */;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
@@ -1362,7 +1363,7 @@
 		};
 		96BBA37B2E77BF08000A67FC /* Debug */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = 96B8C0DF2E67CDA500B23EC0 /* RefWatchiOS/Config/Config.xcconfig */;
+			baseConfigurationReference = 96B8C0DF2E67CDA500B23EC0 /* RefWatchiOS/Config/Base.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				ASSETCATALOG_COMPILER_WIDGET_BACKGROUND_COLOR_NAME = WidgetBackground;
@@ -1397,7 +1398,7 @@
 		};
 		96BBA37C2E77BF08000A67FC /* Release */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = 96B8C0DF2E67CDA500B23EC0 /* RefWatchiOS/Config/Config.xcconfig */;
+			baseConfigurationReference = 96B8C0DF2E67CDA500B23EC0 /* RefWatchiOS/Config/Base.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				ASSETCATALOG_COMPILER_WIDGET_BACKGROUND_COLOR_NAME = WidgetBackground;

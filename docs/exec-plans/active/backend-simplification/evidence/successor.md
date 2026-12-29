@@ -40,6 +40,14 @@ The [unconfigured Release app](screens/release-setup-required.jpg) was launched 
 
 The public readiness probe verifies runtime target checks and the presence of lifecycle configuration. Only an actual signed delivery can prove that the provider and the Worker use the same secret.
 
+## Apple configuration review
+
+A clean source export exposed a dependency on an ignored Xcode configuration file. The setup script also advised editing the Watch and widget entitlements by hand. Both apps still looked up the original group at runtime. `ios_auth_review` and `project_docs` identified the mismatch. The tracked base configuration now supplies simulator defaults and resolves one group for both products. Device signing still requires the developer's own identifiers and profiles.
+
+On Xcode 27.3, the Watch and widget each had the expected group in the built `Info.plist` and the processed simulator entitlement file. The default group survived both a clean checkout and a legacy file with an empty group. A synthetic custom configuration changed both products together, including the copies embedded in the iPhone app. Debug loaded the synthetic staging pair. Release excluded that pair and retained the public Release configuration and registered callback. No xcconfig file shipped in either simulator bundle.
+
+The setup script accepted valid identifiers, preserved the previous file on cancellation or invalid input, and replaced it atomically on confirmation. [Upgrade guidance](../../../../references/getting-started/installation.md) covers existing installations. These checks do not establish access to signed physical-device containers.
+
 ## UI evidence
 
 These images show the app on simulators using no personal data. AuthKit passwords, account addresses, verification codes and provider screens are excluded.
