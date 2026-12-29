@@ -27,13 +27,13 @@ final class MatchHistoryServiceConcurrencyTests: XCTestCase {
             }
         }
 
-        let loaded = try await svc.loadAll()
+        let loaded = try svc.loadAll()
         XCTAssertEqual(loaded.count, 50)
         XCTAssertEqual(loaded.first?.match.homeScore, 49)
         XCTAssertEqual(loaded.last?.match.homeScore, 0)
     }
 
-    func test_loadRecent_returns_limited_sorted_list() async throws {
+    func test_loadRecent_returns_limited_sorted_list() throws {
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tmp) }
@@ -47,10 +47,10 @@ final class MatchHistoryServiceConcurrencyTests: XCTestCase {
                 match: Match(homeTeam: "H\(i)", awayTeam: "A\(i)"),
                 events: [e]
             )
-            try await svc.save(cm)
+            try svc.save(cm)
         }
 
-        let recent = await svc.loadRecent(3)
+        let recent = svc.loadRecent(3)
         XCTAssertEqual(recent.count, 3)
         XCTAssertEqual(recent[0].match.homeTeam, "H9")
         XCTAssertEqual(recent[1].match.homeTeam, "H8")

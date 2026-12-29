@@ -56,7 +56,10 @@ struct PenaltiesStartFailureTests {
     vm.configureMatch(duration: 90, periods: 2, halfTimeLength: 15, hasExtraTime: true, hasPenalties: true)
 
     // Attempt to start penalties with a first kicker
+    vm.createMatch()
+    vm.waitingForPenaltiesStart = true
     let ok = vm.startPenalties(withFirstKicker: .away)
+    #expect(vm.waitingForPenaltiesStart)
 
     // Should fail because manager never becomes active
     #expect(ok == false)

@@ -41,7 +41,7 @@ public struct ActiveMatchDisplayState: Codable, Equatable {
 /// correct screen after watchOS interruption, relaunch, or active workout
 /// recovery.
 public struct ActiveMatchSessionSnapshot: Codable {
-  public static let schemaVersion = 3
+  public static let schemaVersion = 4
 
   public var schemaVersion: Int
   public var match: Match
@@ -67,6 +67,8 @@ public struct ActiveMatchSessionSnapshot: Codable {
   public var timerState: TimerManager.PersistenceState
   public var penaltyStartEventLogged: Bool
   public var savedAt: Date
+  public var completedMatchOwnerID: UUID?
+  public var pendingCompletion: CompletedMatch?
 
   public init(
     schemaVersion: Int = ActiveMatchSessionSnapshot.schemaVersion,
@@ -92,7 +94,9 @@ public struct ActiveMatchSessionSnapshot: Codable {
     penaltyState: PenaltyShootoutSnapshot,
     timerState: TimerManager.PersistenceState,
     penaltyStartEventLogged: Bool,
-    savedAt: Date = Date())
+    savedAt: Date = Date(),
+    completedMatchOwnerID: UUID? = nil,
+    pendingCompletion: CompletedMatch? = nil)
   {
     self.schemaVersion = schemaVersion
     self.match = match
@@ -118,6 +122,8 @@ public struct ActiveMatchSessionSnapshot: Codable {
     self.timerState = timerState
     self.penaltyStartEventLogged = penaltyStartEventLogged
     self.savedAt = savedAt
+    self.completedMatchOwnerID = completedMatchOwnerID
+    self.pendingCompletion = pendingCompletion
   }
 
   /// Indicates whether the snapshot still represents a match that should be

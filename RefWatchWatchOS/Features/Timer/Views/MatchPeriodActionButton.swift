@@ -136,15 +136,7 @@ struct MatchPeriodActionButton: View {
         
         // During active match - determine if ending half or match
         if matchViewModel.isMatchInProgress {
-            guard let match = matchViewModel.currentMatch else {
-                return "End Half"
-            }
-            
-            // Check if this is the final period
-            let isFinalPeriod = matchViewModel.currentPeriod >= match.numberOfPeriods &&
-                               !match.hasExtraTime
-            
-            if isFinalPeriod {
+            if matchViewModel.currentPeriodEndsMatch {
                 return "End Match"
             } else {
                 // Show period-specific label
@@ -214,15 +206,7 @@ struct MatchPeriodActionButton: View {
                 : "Are you sure you want to '\(self.buttonTitle)'?"
         }
 
-        guard let match = matchViewModel.currentMatch else {
-            return "Are you sure you want to 'End Half'?"
-        }
-        
-        // Check if this is the final period
-        let isFinalPeriod = matchViewModel.currentPeriod >= match.numberOfPeriods &&
-                           !match.hasExtraTime
-        
-        if isFinalPeriod {
+        if matchViewModel.currentPeriodEndsMatch {
             return "Are you sure you want to 'End Match'?"
         }
         
@@ -277,18 +261,8 @@ struct MatchPeriodActionButton: View {
         
         // During active match: check if we should skip confirmation
         if matchViewModel.isMatchInProgress {
-            guard let match = matchViewModel.currentMatch else {
-                showingEndHalfConfirmation = true
-                return
-            }
-            
-            // Check if this is the final period and time is expired
-            let isFinalPeriod = matchViewModel.currentPeriod >= match.numberOfPeriods &&
-                               !match.hasExtraTime
-            
-            if isFinalPeriod && isPeriodTimeExpired {
-                // Skip confirmation and end match directly
-                executeEndMatch()
+            if matchViewModel.currentPeriodEndsMatch && isPeriodTimeExpired {
+                executeEndHalf()
             } else {
                 // Show confirmation for ending half
                 showingEndHalfConfirmation = true
@@ -306,10 +280,6 @@ struct MatchPeriodActionButton: View {
     /// Executes end match action after confirmation
     private func executeEndMatch() {
         matchViewModel.finalizeMatch()
-        DispatchQueue.main.async {
-            lifecycle.resetToStart()
-            matchViewModel.resetMatch()
-        }
     }
     
     /// Checks if period time remaining is expired (<= 0)
@@ -335,36 +305,21 @@ struct MatchPeriodActionButton: View {
 
     private var pendingBoundaryTitle: String? {
         guard let decision = self.matchViewModel.pendingPeriodBoundaryDecision else { return nil }
-        let hasExtraTime = self.matchViewModel.currentMatch?.hasExtraTime ?? false
-        let hasPenalties = self.matchViewModel.currentMatch?.hasPenalties ?? false
 
         switch decision {
         case .firstHalf:
             return "End 1st Half"
         case .secondHalf:
-            return hasExtraTime ? "End 2nd Half" : "End Match"
+            return self.matchViewModel.currentPeriodEndsMatch ? "End Match" : "End 2nd Half"
         case .extraTimeFirstHalf:
             return "End ET 1st Half"
         case .extraTimeSecondHalf:
-            return hasPenalties ? "End ET 2nd Half" : "End Match"
+            return self.matchViewModel.currentPeriodEndsMatch ? "End Match" : "End ET 2nd Half"
         }
     }
 
     private var pendingBoundaryCommitsMatch: Bool {
-        guard let decision = self.matchViewModel.pendingPeriodBoundaryDecision else { return false }
-        let hasExtraTime = self.matchViewModel.currentMatch?.hasExtraTime ?? false
-        let hasPenalties = self.matchViewModel.currentMatch?.hasPenalties ?? false
-
-        switch decision {
-        case .firstHalf:
-            return false
-        case .secondHalf:
-            return !hasExtraTime
-        case .extraTimeFirstHalf:
-            return false
-        case .extraTimeSecondHalf:
-            return !hasPenalties
-        }
+        self.matchViewModel.currentPeriodEndsMatch
     }
 }
 

@@ -14,7 +14,7 @@ public enum AuthState: Equatable {
 
 public protocol AuthenticationProviding {
     var state: AuthState { get }
-    /// Active Supabase user identifier when signed in.
+    /// The signed-in account's identifier within the provider's own scope.
     var currentUserId: String? { get }
     /// Convenience accessor for current email address if available.
     var currentEmail: String? { get }

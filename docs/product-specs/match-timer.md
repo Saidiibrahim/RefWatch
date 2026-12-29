@@ -7,14 +7,34 @@ Provides referees with precise match, period, and stoppage tracking, optimized f
 - `TimerView`: hosts controls, period labels, and renders the active face.
 - `TimerFaceModel`: protocol defining the timer-facing API for views.
 - `TimerManager`: executes timer updates, pause/resume logic, and halftime transitions.
-- `PenaltyManager`: integrates foul timing and alerts.
+- `PenaltyManager` tracks kicking order, attempts, sudden death, corrections and the shootout decision.
 
 ## User Flow
 1. Ref selects match parameters in Match Setup.
 2. On start, `TimerManager` initializes match and period clocks.
 3. `TimerFaceFactory` produces the configured watch face.
 4. User interacts via actions sheet (pause, explicit halftime start, period transitions, penalties).
-5. On completion, results sync to `MatchHistoryService`.
+5. Confirm the result at Full Time. RefWatch saves a recoverable local result before offering the next kickoff. A failed save offers Retry with the same result and owner.
+
+## Leaving and resuming a match
+
+The iPhone Matches tab shows **Resume Match** throughout live play, pauses, period decisions, halftime, extra time, penalties, Full Time and an outstanding final save. Hide competing Start actions and the active fixture’s duplicate row. Returning to a live model must preserve the most recent score and turn. An unstarted scheduled fixture still belongs in setup. Group upcoming fixtures by local calendar day, including daylight-saving changes.
+
+On iPhone, Reset clears the clocks, incidents and shootout but retains the same fixture and original owner. On Watch, **Discard match** asks for confirmation before removing the local draft and returning to Start. Cancel keeps play intact. **Abandon match** ends play for review at Full Time. Neither changing accounts nor restarting a retained fixture can transfer it to the next account.
+
+## Penalty shootouts
+
+- Offer the first kicker after the final configured period. This can be the final regulation period or the second extra-time period. A failed start leaves the choice available.
+- Make the kicking team explicit. Show one Score and Miss pair for that team on Watch, with at least 44-point controls and an accessible Options button. Keep the same rolling range of five attempts on both cards. The iPhone keeps its active actions above the safe area.
+- Accept a kick only for the displayed turn. A rapid second tap, a stale button after a correction, or the wrong side cannot advance the next turn. Save the event, tally and new order in one snapshot. Undo removes the most recently recorded attempt even after a switch of kicking order.
+- End the initial series once the trailing side cannot draw. During sudden death, allow the other team its reply. A decision locks new attempts and leaves Undo available until the referee selects **End Shootout**.
+- Closing the iPhone shootout returns to a timer with **Resume Shootout**. Returning from Matches or restoring a saved session must recover the active team or decided result. Finishing feeds the ordinary Full Time confirmation and saves a single result.
+
+## Recovering a completed result on iPhone
+
+When the server has a conflicting version, History places the phone's result in **Saved for Recovery** and pauses uploads for it. An unsent local result remains available here even after the server removes its match from regular history.
+
+The referee can review the saved score and event count and export a copy through Files. The export includes the match details and recorded player information. The selected Files location may sync outside RefWatch. RefWatch keeps its own saved copy after export or cancellation. The export does not submit another result or replace the one online.
 
 ## Substitution Entry (watchOS)
 - Tapping `Sub` from either team detail screen opens a hub flow instead of immediately asking for a single player-off or player-on entry.

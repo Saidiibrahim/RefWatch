@@ -6,6 +6,8 @@ title: Add structured card reason metadata and second-yellow mapping
 phase: Phase 3 - Discipline Event Integrity
 ---
 
+> Historical plan and test record. Read the source and command paths at baseline `9241a79`. For WorkOS candidate operations, use the [release procedure](../../../references/refwatch-release.md).
+
 ## Objective
 Extend card payload shape with reason metadata and map second caution dismissals to `card_second_yellow` persistence.
 

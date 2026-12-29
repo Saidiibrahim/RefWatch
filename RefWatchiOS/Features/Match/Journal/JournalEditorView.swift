@@ -79,7 +79,6 @@ struct JournalEditorView: View {
           entry.overall = self.overall.isEmpty ? nil : self.overall
           entry.wentWell = self.wentWell.isEmpty ? nil : self.wentWell
           entry.toImprove = self.toImprove.isEmpty ? nil : self.toImprove
-          entry.updatedAt = Date()
           try await self.store.upsert(entry)
         } else {
           _ = try await self.store.create(

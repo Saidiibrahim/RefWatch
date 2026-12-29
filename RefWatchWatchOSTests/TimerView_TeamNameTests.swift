@@ -10,7 +10,7 @@ struct TimerViewTeamNameTests {
     func usesCurrentMatchNames() async {
         let viewModel = MatchViewModel(history: InMemoryHistory())
 
-        var match = Match(id: UUID(), homeTeam: "Manchester United", awayTeam: "Liverpool")
+        let match = Match(id: UUID(), homeTeam: "Manchester United", awayTeam: "Liverpool")
         viewModel.currentMatch = match
         viewModel.startMatch()
 

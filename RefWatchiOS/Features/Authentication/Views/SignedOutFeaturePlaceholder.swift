@@ -8,7 +8,7 @@
 import SwiftUI
 
 struct SignedOutFeaturePlaceholder: View {
-  @EnvironmentObject private var coordinator: AuthenticationCoordinator
+  @EnvironmentObject private var authController: WorkOSAuthController
 
   let description: String
 
@@ -21,21 +21,12 @@ struct SignedOutFeaturePlaceholder: View {
         .padding(.horizontal)
 
       Button {
-        self.coordinator.showSignIn()
+        Task { await authController.signIn() }
       } label: {
         Label("Sign In", systemImage: "person.crop.circle")
           .frame(maxWidth: .infinity)
       }
       .buttonStyle(.borderedProminent)
-      .padding(.horizontal, 32)
-
-      Button {
-        self.coordinator.showSignUp()
-      } label: {
-        Label("Create Account", systemImage: "sparkles")
-          .frame(maxWidth: .infinity)
-      }
-      .buttonStyle(.bordered)
       .padding(.horizontal, 32)
     }
     .padding(.vertical, 24)
@@ -49,7 +40,6 @@ struct SignedOutFeaturePlaceholder: View {
   SignedOutFeaturePlaceholder(
     description: "Sign in to manage matches on your iPhone.")
     .environmentObject(
-      AuthenticationCoordinator(
-        authController: SupabaseAuthController(clientProvider: SupabaseClientProvider.shared)))
+      WorkOSAuthController.previewSignedOut())
 }
 #endif

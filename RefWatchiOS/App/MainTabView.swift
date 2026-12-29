@@ -18,8 +18,9 @@ struct MainTabView: View {
     let teamStore: TeamLibraryStoring
     let competitionStore: CompetitionLibraryStoring
     let venueStore: VenueLibraryStoring
-    let authController: SupabaseAuthController
+    let authController: WorkOSAuthController
     let connectivityController: ConnectivitySyncController?
+    var requestAccountDeletion: (() async throws -> Void)?
 
     var body: some View {
         TabView(selection: $router.selectedTab) {
@@ -51,7 +52,8 @@ struct MainTabView: View {
                 competitionStore: competitionStore,
                 venueStore: venueStore,
                 connectivityController: connectivityController,
-                authController: authController
+                authController: authController,
+                requestAccountDeletion: requestAccountDeletion
             )
                 .tabItem { Label("Settings", systemImage: "gear") }
                 .tag(AppRouter.Tab.settings)
@@ -62,8 +64,7 @@ struct MainTabView: View {
 
 #if DEBUG
 #Preview {
-    let clientProvider = SupabaseClientProvider.shared
-    let synchronizer = SupabaseUserProfileSynchronizer(clientProvider: clientProvider)
+    let authController = WorkOSAuthController.previewSignedIn()
     MainTabView(
         matchViewModel: MatchViewModel(haptics: NoopHaptics()),
         historyStore: MatchHistoryService(),
@@ -72,10 +73,7 @@ struct MainTabView: View {
         teamStore: InMemoryTeamLibraryStore(),
         competitionStore: InMemoryCompetitionLibraryStore(),
         venueStore: InMemoryVenueLibraryStore(),
-        authController: SupabaseAuthController(
-            clientProvider: clientProvider,
-            profileSynchronizer: synchronizer
-        ),
+        authController: authController,
         connectivityController: nil
     )
         .environmentObject(AppRouter.preview())

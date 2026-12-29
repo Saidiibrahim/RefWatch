@@ -55,7 +55,7 @@ final class SwiftDataJournalStore: JournalEntryStoring {
   func upsert(_ entry: JournalEntry) async throws {
     try self.requireSignedIn(operation: "save journal entry")
     if let existing = try fetchRecord(id: entry.id) {
-      existing.updatedAt = entry.updatedAt
+      existing.updatedAt = Date()
       existing.ownerId = entry.ownerId ?? existing.ownerId
       existing.rating = entry.rating
       existing.overall = entry.overall

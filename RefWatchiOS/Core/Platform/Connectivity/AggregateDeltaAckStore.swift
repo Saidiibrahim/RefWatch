@@ -15,11 +15,12 @@ protocol AggregateDeltaAckStoring: AnyObject {
 
 final class AggregateDeltaAckStore: AggregateDeltaAckStoring {
   private let defaults: UserDefaults
-  private let key = "com.refzone.aggregate.delta.acks"
+  private let key: String?
   private let queue = DispatchQueue(label: "com.refzone.aggregate.delta.acks")
 
-  init(defaults: UserDefaults = .standard) {
+  init(ownerID: UUID?, defaults: UserDefaults = .standard) {
     self.defaults = defaults
+    self.key = ownerID.map { "com.refzone.aggregate.delta.acks.v2.\($0.uuidString)" }
   }
 
   func recordAck(id: UUID) {
@@ -39,6 +40,7 @@ final class AggregateDeltaAckStore: AggregateDeltaAckStoring {
   }
 
   private func loadLocked() -> Set<UUID> {
+    guard let key else { return [] }
     guard let data = defaults.data(forKey: key) else { return [] }
     do {
       let ids = try JSONDecoder().decode([UUID].self, from: data)
@@ -50,6 +52,7 @@ final class AggregateDeltaAckStore: AggregateDeltaAckStoring {
   }
 
   private func persistLocked(_ ids: Set<UUID>) {
+    guard let key else { return }
     if ids.isEmpty {
       defaults.removeObject(forKey: key)
       return

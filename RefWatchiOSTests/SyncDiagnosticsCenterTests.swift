@@ -29,6 +29,23 @@ final class SyncDiagnosticsCenterTests: XCTestCase {
     XCTAssertEqual(diagnostics.matchStatus.lastUpdated, fixedNow)
   }
 
+  func testAccountDiagnosticsIgnoreOtherSessionsEvenAfterLateDelivery() {
+    let firstNotifications = NotificationCenter()
+    let secondNotifications = NotificationCenter()
+    let first = SyncDiagnosticsCenter(center: firstNotifications)
+    let second = SyncDiagnosticsCenter(center: secondNotifications)
+
+    firstNotifications.post(
+      name: .syncNonrecoverableError,
+      object: nil,
+      userInfo: ["error": "Account A sync failure", "context": "match_history.sync"])
+
+    XCTAssertEqual(first.lastErrorMessage, "Account A sync failure")
+    XCTAssertTrue(first.showBanner)
+    XCTAssertFalse(second.showBanner)
+    XCTAssertNil(second.lastErrorMessage)
+  }
+
   func testDifferentComponentsUpdateSeparateStatus() {
     let notificationCenter = NotificationCenter()
     let diagnostics = SyncDiagnosticsCenter(center: notificationCenter)

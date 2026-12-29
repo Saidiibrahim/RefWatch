@@ -6,6 +6,8 @@ title: Validate match-sheet transport and watch precedence end to end
 phase: Phase 4 - Validation
 ---
 
+> Historical plan and test record. Read the source and command paths at baseline `9241a79`. For WorkOS candidate operations, use the [release procedure](../../../references/refwatch-release.md).
+
 - [x] Add model, persistence, aggregate, and precedence tests.
 - [x] Run shared-core tests.
 - [x] Run iPhone and watch build validation on primary simulator targets.

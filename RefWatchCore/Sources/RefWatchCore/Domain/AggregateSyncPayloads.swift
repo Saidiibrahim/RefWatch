@@ -357,6 +357,7 @@ public struct AggregateDeltaEnvelope: Codable, Equatable {
   public var type: String
   public var schemaVersion: Int
   public var id: UUID
+  public var ownerID: UUID?
   public var entity: AggregateSyncEntity
   public var action: AggregateDeltaAction
   public var payload: Data?
@@ -376,11 +377,13 @@ public struct AggregateDeltaEnvelope: Codable, Equatable {
     origin: AggregateSyncOrigin,
     dependencies: [UUID] = [],
     idempotencyKey: UUID? = nil,
-    requiresSnapshotRefresh: Bool = false)
+    requiresSnapshotRefresh: Bool = false,
+    ownerID: UUID? = nil)
   {
     self.type = "aggregateDelta"
     self.schemaVersion = schemaVersion
     self.id = id
+    self.ownerID = ownerID
     self.entity = entity
     self.action = action
     self.payload = payload

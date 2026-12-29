@@ -5,6 +5,7 @@
 //  Description: Blocking watch overlay for repeating lifecycle haptics.
 //
 
+import RefWatchCore
 import SwiftUI
 
 struct LifecycleAlertOverlayView: View {

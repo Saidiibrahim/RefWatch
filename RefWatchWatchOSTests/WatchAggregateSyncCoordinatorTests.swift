@@ -59,6 +59,8 @@ final class WatchAggregateSyncCoordinatorTests: XCTestCase {
     )
 
     let deltaId = UUID()
+    let ownerID = UUID()
+    let otherOwnerID = UUID()
     let envelope = AggregateDeltaEnvelope(
       id: deltaId,
       entity: .team,
@@ -67,7 +69,7 @@ final class WatchAggregateSyncCoordinatorTests: XCTestCase {
       modifiedAt: Date(),
       origin: .watch
     )
-    coordinator.enqueueDeltaEnvelope(envelope)
+    coordinator.enqueueDeltaEnvelope(envelope, ownerID: ownerID)
 
     var status = coordinator.currentStatus()
     XCTAssertEqual(status.queuedDeltas, 1)
@@ -78,12 +80,51 @@ final class WatchAggregateSyncCoordinatorTests: XCTestCase {
       acknowledged: [deltaId]
     )
     let data = try encodePayload(payload)
-    coordinator.ingestSnapshotData(data)
+    coordinator.ingestSnapshotData(data, ownerID: otherOwnerID)
+    XCTAssertEqual(coordinator.currentStatus().libraryOwnerID, otherOwnerID)
+    XCTAssertTrue(coordinator.pendingDeltaEnvelopes(for: otherOwnerID).isEmpty)
+    XCTAssertEqual(coordinator.pendingDeltaEnvelopes(for: ownerID).map(\.ownerID), [ownerID])
+
+    // The previous account can resume an older snapshot and acknowledge its own delta.
+    let ownSnapshot = makeSnapshotPayload(
+      generatedAt: payload.generatedAt.addingTimeInterval(-60),
+      teamName: "Original Account",
+      acknowledged: [deltaId])
+    coordinator.ingestSnapshotData(try encodePayload(ownSnapshot), ownerID: ownerID)
 
     status = coordinator.currentStatus()
     XCTAssertEqual(status.queuedDeltas, 0)
+    XCTAssertEqual(status.libraryOwnerID, ownerID)
     let pending = try deltaStore.pendingDeltas()
     XCTAssertTrue(pending.isEmpty)
+  }
+
+  @MainActor
+  func testSnapshot_whenLastChunkArrivesFirst_appliesBothChunksForTheOwner() throws {
+    let container = try WatchAggregateContainerFactory.makeContainer(inMemory: true)
+    let library = WatchAggregateLibraryStore(container: container)
+    let coordinator = WatchAggregateSyncCoordinator(
+      libraryStore: library,
+      chunkStore: WatchAggregateSnapshotChunkStore(container: container),
+      deltaStore: WatchAggregateDeltaOutboxStore(container: container))
+    let ownerID = UUID()
+    let generatedAt = Date()
+    let first = makeSnapshotPayload(
+      generatedAt: generatedAt,
+      teamName: "First Team",
+      acknowledged: [],
+      chunkMetadata: .init(index: 0, count: 2))
+    let last = makeSnapshotPayload(
+      generatedAt: generatedAt,
+      teamName: "Second Team",
+      acknowledged: [],
+      chunkMetadata: .init(index: 1, count: 2))
+
+    coordinator.ingestSnapshotData(try encodePayload(last), ownerID: ownerID)
+    XCTAssertTrue(try library.fetchTeams().isEmpty)
+    coordinator.ingestSnapshotData(try encodePayload(first), ownerID: ownerID)
+    XCTAssertEqual(try library.fetchTeams().map(\.name), ["First Team", "Second Team"])
+    XCTAssertEqual(coordinator.currentStatus().libraryOwnerID, ownerID)
   }
 }
 

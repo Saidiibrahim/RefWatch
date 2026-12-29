@@ -58,7 +58,24 @@ final class WatchAggregateLibraryStore {
     return try context.fetch(descriptor)
   }
 
-  func replaceLibrary(with payload: AggregateSnapshotPayload) throws {
+  func replaceLibrary(with payload: AggregateSnapshotPayload, ownerID: UUID? = nil) throws {
+    let status = self.loadOrCreateStatus()
+    do {
+      // Hide the old cache before a different account replaces its rows.
+      if status.libraryOwnerID != ownerID {
+        status.libraryOwnerID = nil
+        try self.context.save()
+      }
+      try self.replaceLibraryContents(with: payload)
+      status.libraryOwnerID = ownerID
+      try self.context.save()
+    } catch {
+      self.context.rollback()
+      throw error
+    }
+  }
+
+  private func replaceLibraryContents(with payload: AggregateSnapshotPayload) throws {
     try truncateLibrary()
 
     for team in payload.teams {
@@ -189,10 +206,6 @@ final class WatchAggregateLibraryStore {
         let toDelete = Array(all.suffix(from: 100))
         toDelete.forEach { context.delete($0) }
       }
-    }
-
-    if context.hasChanges {
-      try context.save()
     }
   }
 
@@ -331,6 +344,7 @@ final class WatchAggregateDeltaOutboxStore {
 
   func enqueue(_ envelope: AggregateDeltaEnvelope, enqueuedAt: Date = Date()) throws {
     if let existing = try fetchRecord(id: envelope.id) {
+      guard existing.ownerID == envelope.ownerID else { throw OwnerMismatch() }
       update(existing, with: envelope, enqueuedAt: enqueuedAt)
     } else {
       let record = AggregateDeltaRecord(
@@ -343,7 +357,8 @@ final class WatchAggregateDeltaOutboxStore {
         dependencies: envelope.dependencies,
         idempotencyKey: envelope.idempotencyKey,
         requiresSnapshotRefresh: envelope.requiresSnapshotRefresh,
-        enqueuedAt: enqueuedAt
+        enqueuedAt: enqueuedAt,
+        ownerID: envelope.ownerID
       )
       context.insert(record)
     }
@@ -373,10 +388,10 @@ final class WatchAggregateDeltaOutboxStore {
     }
   }
 
-  func markAcknowledged(ids: [UUID]) throws {
+  func markAcknowledged(ids: [UUID], ownerID: UUID? = nil) throws {
     guard ids.isEmpty == false else { return }
     for id in ids {
-      if let record = try fetchRecord(id: id) {
+      if let record = try fetchRecord(id: id), record.ownerID == ownerID {
         context.delete(record)
       }
     }
@@ -400,6 +415,8 @@ final class WatchAggregateDeltaOutboxStore {
     descriptor.fetchLimit = 1
     return try context.fetch(descriptor).first
   }
+
+  private struct OwnerMismatch: Error {}
 
   private func update(_ record: AggregateDeltaRecord, with envelope: AggregateDeltaEnvelope, enqueuedAt: Date) {
     record.entityRaw = envelope.entity.rawValue

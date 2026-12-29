@@ -1,376 +1,303 @@
-//
-//  RefWatchiOSApp.swift
-//  RefWatchiOS
-//
-//  Created by Ibrahim Saidi on 3/9/2025.
-//
-
 import Combine
 import OSLog
 import RefWatchCore
-import Supabase
-import SwiftData
 import SwiftUI
-import UIKit
 
 @main
 @MainActor
 struct RefWatchiOSApp: App {
   @StateObject private var router = AppRouter()
   @StateObject private var themeManager = ThemeManager()
-  @StateObject private var authController: SupabaseAuthController
-  @StateObject private var authCoordinator: AuthenticationCoordinator
-  // Built once during app init to avoid lazy/self init ordering issues
-  private let modelContainer: ModelContainer
-  private let historyStore: MatchHistoryStoring
-  private let matchSyncController: MatchHistorySyncControlling?
-  private let journalStore: JournalEntryStoring
-  private let scheduleStore: ScheduleStoring
-  private let teamStore: TeamLibraryStoring
-  private let competitionStore: CompetitionLibraryStoring
-  private let venueStore: VenueLibraryStoring
-  @State private var matchVM: MatchViewModel
-  private let syncController: ConnectivitySyncController?
-  @StateObject private var syncDiagnostics = SyncDiagnosticsCenter()
+  @StateObject private var authController: WorkOSAuthController
+  @State private var requiresSignInAgain = false
+  @StateObject private var backendAuth: BackendAuthStateProvider
+  @State private var accountStack: IOSAccountStack?
+  @State private var storageUnavailable = false
+  @State private var deletionNotice: DeletionNotice?
   @Environment(\.scenePhase) private var scenePhase
-  @State private var lastAuthState: AuthState = .signedOut
+  private let environment: BackendEnvironment?
+  private let usesTestShell: Bool
 
-  // Exposed for tests to override container-building behavior
-  static var containerBuilder: ModelContainerBuilding = DefaultModelContainerBuilder()
+  private struct DeletionNotice {
+    let requestedAt: Date?
+  }
 
   init() {
-    // Build SwiftData container and store with graceful fallback.
-    //
-    // Fallback Order (rationale):
-    // 1) On-disk SwiftData (preferred): full persistence, query performance, and indexing.
-    // 2) In-memory SwiftData: avoids startup crash if persistent container fails while keeping
-    //    the app usable.
-    // JSON persistence is no longer used now that Supabase auth is required on iPhone.
-    let schema = Schema([
-      CompletedMatchRecord.self,
-      JournalEntryRecord.self,
-      // Teams + Library
-      TeamRecord.self,
-      PlayerRecord.self,
-      TeamOfficialRecord.self,
-      // Schedule
-      ScheduledMatchRecord.self,
-      // Competitions
-      CompetitionRecord.self,
-      // Venues
-      VenueRecord.self,
-    ])
-    let usesInMemoryTestStack =
-      TestEnvironment.isRunningUnitTests
-      || TestEnvironment.launchesSignedInUITestShell
-
-    if usesInMemoryTestStack {
-      let clientProvider = SupabaseClientProvider.shared
-      let authController = SupabaseAuthController(
-        clientProvider: clientProvider,
-        profileSynchronizer: UnitTestProfileSynchronizer(),
-        bootstrapSessionOnInit: false,
-        observeChangesOnInit: false)
-      _authController = StateObject(wrappedValue: authController)
-      _authCoordinator = StateObject(wrappedValue: AuthenticationCoordinator(authController: authController))
-
+    usesTestShell = TestEnvironment.isRunningUnitTests || TestEnvironment.launchesUITestShell
+    let auth: WorkOSAuthController
+    let identityProvider: any AuthenticatedIdentityProviding
+    if usesTestShell {
+      environment = nil
+      auth = TestEnvironment.launchesSignedInUITestShell
+        ? WorkOSAuthController.previewSignedIn(email: "ui-tests@example.com", displayName: "UI Tests")
+        : WorkOSAuthController.previewSignedOut()
+      identityProvider = UnavailableIdentityProvider()
       if TestEnvironment.launchesSignedInUITestShell {
-        authController.forceStateForUITests(
-          .signedIn(
-            userId: "ui-test-user",
-            email: "ui-tests@example.com",
-            displayName: "UI Tests"))
+        let stack = try? IOSAccountStack(testAuth: auth)
+        _accountStack = State(initialValue: stack)
+        BackendServiceRegistry.referenceCatalog = stack?.referenceCatalog
       }
-
-      let containerResult: (ModelContainer, SwiftDataMatchHistoryStore)
-      do {
-        containerResult = try ModelContainerFactory.makeStore(
-          builder: Self.containerBuilder,
-          schema: schema,
-          auth: NoopAuth())
-      } catch {
-        fatalError("Failed to create in-memory SwiftData container for unit tests: \(error)")
-      }
-
-      let container = containerResult.0
-      let historyRepo: MatchHistoryStoring = containerResult.1
-      let journalStore: JournalEntryStoring = InMemoryJournalStore()
-      let scheduleStore: ScheduleStoring = InMemoryScheduleStore()
-      let teamStore: TeamLibraryStoring = InMemoryTeamLibraryStore()
-      let competitionStore: CompetitionLibraryStoring = InMemoryCompetitionLibraryStore()
-      let venueStore: VenueLibraryStoring = InMemoryVenueLibraryStore()
-
-      if TestEnvironment.launchesSignedInUITestShell,
-         let inMemoryTeamStore = teamStore as? InMemoryTeamLibraryStore
-      {
-        _ = try? inMemoryTeamStore.createTeam(
-          name: "Metro Library FC",
-          shortName: "MLF",
-          division: "UI Test")
-        _ = try? inMemoryTeamStore.createTeam(
-          name: "Rivals Library FC",
-          shortName: "RLF",
-          division: "UI Test")
-      }
-
-      let matchViewModel = MatchViewModel(
-        history: historyRepo,
-        haptics: NoopHaptics(),
-        lifecycleHaptics: NoopMatchLifecycleHaptics())
-
-      self.modelContainer = container
-      self.historyStore = historyRepo
-      self.matchSyncController = nil
-      self.journalStore = journalStore
-      self.scheduleStore = scheduleStore
-      self.teamStore = teamStore
-      self.competitionStore = competitionStore
-      self.venueStore = venueStore
-      _matchVM = State(initialValue: matchViewModel)
-      self.syncController = nil
-      return
+    } else if let config = try? BackendEnvironment.load() {
+      environment = config
+      auth = WorkOSAuthController(adapter: WorkOSSDKAuthAdapter(clientId: config.workOSClientId))
+      let client = BackendAPIClient(baseURL: config.baseURL, tokenProvider: auth)
+      identityProvider = BackendIdentityProvider(client: client, environment: config)
+    } else {
+      environment = nil
+      auth = WorkOSAuthController.previewSignedOut()
+      identityProvider = UnavailableIdentityProvider()
     }
-
-    let clientProvider = SupabaseClientProvider.shared
-    let synchronizer = SupabaseUserProfileSynchronizer(clientProvider: clientProvider)
-    let authController = SupabaseAuthController(
-      clientProvider: clientProvider,
-      profileSynchronizer: synchronizer)
-    _authController = StateObject(wrappedValue: authController)
-    _authCoordinator = StateObject(wrappedValue: AuthenticationCoordinator(authController: authController))
-
-    let containerResult: (ModelContainer, SwiftDataMatchHistoryStore)
-    do {
-      containerResult = try ModelContainerFactory.makeStore(
-        builder: Self.containerBuilder,
-        schema: schema,
-        auth: authController)
-    } catch {
-      fatalError("Failed to create SwiftData container: \(error)")
-    }
-
-    let container = containerResult.0
-    let swiftHistoryStore = containerResult.1
-
-    let matchRepo = SupabaseMatchHistoryRepository(
-      store: swiftHistoryStore,
-      authStateProvider: authController,
-      api: SupabaseMatchIngestService(),
-      backlog: SupabaseMatchSyncBacklogStore(),
-      deviceIdProvider: { UIDevice.current.identifierForVendor?.uuidString })
-    let historyRepo: MatchHistoryStoring = matchRepo
-    let matchSyncController: MatchHistorySyncControlling? = matchRepo
-
-    let jStore: JournalEntryStoring = SupabaseJournalRepository(
-      authStateProvider: authController,
-      api: SupabaseJournalAPI())
-
-    let swiftScheduleStore = SwiftDataScheduleStore(container: container, auth: authController)
-    let schedStore: ScheduleStoring = SupabaseScheduleRepository(
-      store: swiftScheduleStore,
-      authStateProvider: authController,
-      api: SupabaseScheduleAPI(),
-      backlog: SupabaseScheduleSyncBacklogStore())
-
-    let swiftTeamStore = SwiftDataTeamLibraryStore(container: container, auth: authController)
-    let tStore: TeamLibraryStoring = SupabaseTeamLibraryRepository(
-      store: swiftTeamStore,
-      authStateProvider: authController,
-      api: SupabaseTeamLibraryAPI(),
-      backlog: SupabaseTeamSyncBacklogStore())
-
-    let swiftCompetitionStore = SwiftDataCompetitionLibraryStore(container: container, auth: authController)
-    let cStore: CompetitionLibraryStoring = SupabaseCompetitionLibraryRepository(
-      store: swiftCompetitionStore,
-      authStateProvider: authController,
-      api: SupabaseCompetitionLibraryAPI(),
-      backlog: SupabaseCompetitionSyncBacklogStore())
-
-    let swiftVenueStore = SwiftDataVenueLibraryStore(container: container, auth: authController)
-    let vStore: VenueLibraryStoring = SupabaseVenueLibraryRepository(
-      store: swiftVenueStore,
-      authStateProvider: authController,
-      api: SupabaseVenueLibraryAPI(),
-      backlog: SupabaseVenueSyncBacklogStore())
-
-    let scheduleUpdater = MatchScheduleStatusUpdater(scheduleStore: schedStore)
-    let vm = MatchViewModel(
-      history: historyRepo,
-      haptics: IOSHaptics(),
-      lifecycleHaptics: IOSMatchLifecycleHaptics(),
-      scheduleStatusUpdater: scheduleUpdater)
-    let controller = ConnectivitySyncController(
-      history: historyRepo,
-      auth: authController,
-      teamStore: tStore,
-      competitionStore: cStore,
-      venueStore: vStore,
-      scheduleStore: schedStore)
-
-    // Assign to stored properties/wrappers
-    self.modelContainer = container
-    self.historyStore = historyRepo
-    self.matchSyncController = matchSyncController
-    self.journalStore = jStore
-    self.scheduleStore = schedStore
-    self.teamStore = tStore
-    self.competitionStore = cStore
-    self.venueStore = vStore
-    _matchVM = State(initialValue: vm)
-    self.syncController = controller
+    _authController = StateObject(wrappedValue: auth)
+    _backendAuth = StateObject(wrappedValue: BackendAuthStateProvider(
+      workOSStateProvider: auth, identityProvider: identityProvider))
   }
 
   var body: some Scene {
     WindowGroup {
       if TestEnvironment.isRunningUnitTests {
-        Color.clear
-          .accessibilityIdentifier("UnitTestHost")
+        Color.clear.accessibilityIdentifier("UnitTestHost")
       } else {
-        self.liveRootContent
+        rootContent
+          .environmentObject(router)
+          .environmentObject(themeManager)
+          .environmentObject(authController)
+          .theme(themeManager.theme)
+          .task {
+            guard !usesTestShell, environment != nil else { return }
+            await restoreSession()
+          }
+          .onOpenURL { url in
+            guard environment != nil else { return }
+            Task { await authController.handleCallback(url) }
+          }
+          .onChange(of: resolvedIdentity, initial: true) { _, identity in
+            guard environment != nil else { return }
+            mountAccount(identity)
+          }
+          .onChange(of: backendAuth.resolutionState) { _, state in
+            switch state {
+            case .denied(.sessionRejected):
+              guard let subject = authController.currentUserId else { return }
+              let generation = authController.sessionGeneration
+              Task { await endRejectedSession(subject: subject, generation: generation) }
+            case let .denied(.deletionPending(requestedAt)):
+              showDeletionNotice(requestedAt: requestedAt)
+              Task { await endDeletionSession() }
+            default:
+              break
+            }
+          }
+          .onChange(of: scenePhase) { _, phase in
+            if phase == .active, accountStack?.session?.isCurrent == true {
+              accountStack?.syncController?.start()
+            }
+          }
       }
     }
+  }
+
+  private var resolvedIdentity: AuthenticatedIdentity? {
+    guard backendAuth.resolutionState == .ready,
+          let identity = backendAuth.identity,
+          identity.workosUserId == authController.currentUserId
+    else { return nil }
+    return identity
   }
 
   @ViewBuilder
   private var rootContent: some View {
-    switch self.authController.state {
-    case .signedIn:
+    if let notice = deletionNotice {
+      deletionReceiptView(notice)
+    } else if let stack = accountStack, authController.isSignedIn, usesTestShell || stack.session?.isCurrent == true {
       MainTabView(
-        matchViewModel: self.matchVM,
-        historyStore: self.historyStore,
-        matchSyncController: self.matchSyncController,
-        scheduleStore: self.scheduleStore,
-        teamStore: self.teamStore,
-        competitionStore: self.competitionStore,
-        venueStore: self.venueStore,
-        authController: self.authController,
-        connectivityController: self.syncController)
-    case .signedOut:
-      SignedOutGateView()
+        matchViewModel: stack.matchViewModel,
+        historyStore: stack.historyStore,
+        matchSyncController: stack.matchSyncController,
+        scheduleStore: stack.scheduleStore,
+        teamStore: stack.teamStore,
+        competitionStore: stack.competitionStore,
+        venueStore: stack.venueStore,
+        authController: authController,
+        connectivityController: stack.syncController,
+        requestAccountDeletion: deletionAction(for: stack))
+        .environment(\.journalStore, stack.journalStore)
+        .environmentObject(stack.diagnostics)
+        .id(stack.session?.currentUserId)
+    } else if environment == nil && !usesTestShell {
+      ContentUnavailableView(
+        "RefWatch Setup Required",
+        systemImage: "exclamationmark.triangle",
+        description: Text("This build is missing its RefWatch sign-in configuration."))
+    } else if !authController.isAuthStateResolved {
+      if let error = authController.lastError {
+        retryView(title: "Couldn’t Open Session", message: error.localizedDescription) {
+          Task { await restoreSession() }
+        }
+      } else {
+        ProgressView("Opening RefWatch…")
+      }
+    } else if !authController.isSignedIn {
+      SignedOutGateView(requiresSignInAgain: requiresSignInAgain)
+    } else if storageUnavailable {
+      retryView(title: "Couldn’t Open Match Data", message: "RefWatch couldn’t open this account’s local storage.") {
+        mountAccount(resolvedIdentity)
+      }
+    } else if backendAuth.resolutionState == .denied(.sessionRejected) {
+      rejectedSessionView
+    } else if case let .denied(reason) = backendAuth.resolutionState {
+      retryView(title: "Account Unavailable", message: reason.userMessage) {
+        backendAuth.retryIdentityResolution()
+      }
+    } else if case let .failed(message) = backendAuth.resolutionState {
+      retryView(title: "Couldn’t Verify Account", message: message) {
+        backendAuth.retryIdentityResolution()
+      }
+    } else {
+      ProgressView("Verifying your account…")
     }
   }
 
-  private var liveRootContent: some View {
-    self.rootContent
-      .environmentObject(self.router)
-      .environmentObject(self.syncDiagnostics)
-      .environmentObject(self.themeManager)
-      .environmentObject(self.authController)
-      .environmentObject(self.authCoordinator)
-      .environment(\.journalStore, self.journalStore)
-      .theme(self.themeManager.theme)
-      .task {
-        if TestEnvironment.launchesSignedInUITestShell {
-          return
+  private func retryView(title: String, message: String, retry: @escaping () -> Void) -> some View {
+    ContentUnavailableView {
+      Label(title, systemImage: "exclamationmark.circle")
+    } description: {
+      Text(message)
+    } actions: {
+      Button("Try Again", action: retry).buttonStyle(.borderedProminent)
+      if authController.isSignedIn {
+        Button("Sign Out", role: .destructive) {
+          Task { try? await authController.signOut() }
         }
-        await self.authController.restoreSessionIfAvailable()
-        self.authCoordinator.presentWelcomeIfNeeded()
-        // One-time healing: if any completed matches reference a schedule still marked scheduled,
-        // flip that schedule to completed to keep watch/iOS lists clean.
-        Task { @MainActor in
-          let completed = (try? self.historyStore.loadAll()) ?? []
-          let schedules = self.scheduleStore.loadAll()
-          var changed: [ScheduledMatch] = []
-          for snapshot in completed {
-            if let sid = snapshot.scheduledMatchId, let idx = schedules.firstIndex(where: { $0.id == sid }) {
-              var sc = schedules[idx]
-              if sc.status == .scheduled { sc.status = .completed; changed.append(sc) }
-            }
-          }
-          for s in changed {
-            try? self.scheduleStore.save(s)
-          }
+        if let error = authController.lastError {
+          Text(error.localizedDescription).font(.footnote)
         }
       }
-      .onReceive(self.router.$authenticationRequest.compactMap { $0 }) { screen in
-        self.authCoordinator.activeScreen = screen
-        self.router.authenticationRequest = nil
-      }
-      .onChange(of: self.scenePhase) { _, phase in
-        // Keep WCSession alive while signed in, even when backgrounded.
-        // Only stop on explicit sign-out (handled in auth state onChange).
-        // This ensures the watch can sync library data and completed matches
-        // even when the iOS app is not in the foreground.
-        switch phase {
-        case .active:
-          if self.authController.isSignedIn {
-            self.syncController?.start()
-          } else {
-            self.syncController?.stop()
-          }
-        case .inactive, .background:
-          // Don't stop - keep session alive for background transfers
-          break
-        @unknown default:
-          break
-        }
-      }
-      .onChange(of: self.authController.state) { _, state in
-        switch state {
-        case .signedIn:
-          if self.scenePhase == .active { self.syncController?.start() }
-        case .signedOut:
-          self.syncController?.stop()
-        }
-        handleAuthStateTransition(to: state)
-      }
-      .fullScreenCover(item: self.authScreenBinding, content: self.authScreenView)
-      .animation(.easeInOut(duration: 0.25), value: self.authController.state)
-  }
-}
-
-extension RefWatchiOSApp {
-  private var authScreenBinding: Binding<AuthenticationCoordinator.Screen?> {
-    Binding(
-      get: { self.authCoordinator.activeScreen },
-      set: { self.authCoordinator.activeScreen = $0 })
+    }
   }
 
-  @ViewBuilder
-  private func authScreenView(_ screen: AuthenticationCoordinator.Screen) -> some View {
-    switch screen {
-    case .welcome:
-      WelcomeView()
-        .environmentObject(self.authCoordinator)
-    case .signIn:
-      SignInView(authController: self.authController)
-        .environmentObject(self.authCoordinator)
-    case .signUp:
-      SignUpView(authController: self.authController)
-        .environmentObject(self.authCoordinator)
+  private var rejectedSessionView: some View {
+    ContentUnavailableView {
+      Label("Sign In Again", systemImage: "person.crop.circle.badge.exclamationmark")
+    } description: {
+      Text(BackendAccountDenial.sessionRejected.userMessage)
+    } actions: {
+      if authController.isPerformingAction {
+        ProgressView("Closing your session…")
+      } else {
+        Button("Sign In Again") {
+          guard let subject = authController.currentUserId else { return }
+          let generation = authController.sessionGeneration
+          Task { await endRejectedSession(subject: subject, generation: generation) }
+        }
+        .buttonStyle(.borderedProminent)
+        if let error = authController.lastError {
+          Text(error.localizedDescription).font(.footnote)
+        }
+      }
+    }
+  }
+
+  private func endRejectedSession(subject: String, generation: UUID) async {
+    guard authController.matchesSession(subject: subject, generation: generation) else { return }
+    try? await authController.signOut()
+    if !authController.isSignedIn { requiresSignInAgain = true }
+  }
+
+  private func deletionAction(for stack: IOSAccountStack) -> (() async throws -> Void)? {
+    if let service = stack.deletionService, let session = stack.session {
+      return {
+        let receipt = try await service.submit()
+        try session.assertCurrentSession()
+        showDeletionNotice(requestedAt: receipt.requestedAt)
+        session.handleAccountDenial(.deletionPending(requestedAt: receipt.requestedAt))
+        await endDeletionSession()
+      }
+    }
+    #if DEBUG
+    if TestEnvironment.launchesSignedInUITestShell {
+      return {
+        showDeletionNotice(requestedAt: Date(timeIntervalSince1970: 1_790_000_000))
+        await endDeletionSession()
+      }
+    }
+    #endif
+    return nil
+  }
+
+  private func showDeletionNotice(requestedAt: Date?) {
+    if requestedAt != nil || deletionNotice == nil {
+      deletionNotice = DeletionNotice(requestedAt: requestedAt)
+    }
+  }
+
+  private func endDeletionSession() async {
+    guard authController.isSignedIn else { return }
+    try? await authController.signOut()
+  }
+
+  private func deletionReceiptView(_ notice: DeletionNotice) -> some View {
+    ContentUnavailableView {
+      Label("Account Deletion Requested", systemImage: "checkmark.circle")
+    } description: {
+      VStack(spacing: 8) {
+        if let date = notice.requestedAt {
+          Text("Requested \(date.formatted(date: .abbreviated, time: .shortened))")
+            .accessibilityIdentifier("deletionRequestDate")
+        }
+        Text("Deletion is expected within 7 days.")
+      }
+    } actions: {
+      if authController.isSignedIn {
+        if let error = authController.lastError {
+          Text(error.localizedDescription).font(.footnote)
+          Button("Try Sign Out Again") { Task { await endDeletionSession() } }
+        } else {
+          ProgressView("Signing out…")
+        }
+      } else {
+        Button("Done") { deletionNotice = nil }.buttonStyle(.borderedProminent)
+      }
+    }
+  }
+
+  private func restoreSession() async {
+    await authController.restoreSessionIfAvailable()
+  }
+
+  private func mountAccount(_ identity: AuthenticatedIdentity?) {
+    accountStack?.stop()
+    accountStack = nil
+    router.selectedTab = .matches
+    BackendServiceRegistry.client = nil
+    BackendServiceRegistry.referenceCatalog = nil
+    storageUnavailable = false
+    guard let identity, let environment else { return }
+    requiresSignInAgain = false
+
+    do {
+      let stack = try IOSAccountStack(
+        identity: identity, environment: environment, controller: authController
+      ) { [backendAuth] reason in
+        backendAuth.denyAccess(to: identity, reason: reason)
+      }
+      accountStack = stack
+      BackendServiceRegistry.client = stack.client
+      BackendServiceRegistry.referenceCatalog = stack.referenceCatalog
+      if scenePhase == .active { stack.syncController?.start() }
+    } catch {
+      // Avoid replacing an inaccessible account store with volatile storage.
+      AppLog.history.error("Could not open the authenticated account’s persistent store")
+      storageUnavailable = true
     }
   }
 }
 
-extension RefWatchiOSApp {
-  private func handleAuthStateTransition(to newState: AuthState) {
-    defer { lastAuthState = newState }
-    guard case .signedOut = newState else { return }
-    if case .signedOut = self.lastAuthState { return }
-    self.performLogoutCleanup()
+@MainActor
+private struct UnavailableIdentityProvider: AuthenticatedIdentityProviding {
+  func authenticatedIdentity(
+    forWorkOSUserId subject: String,
+    forceRefresh: Bool
+  ) async throws -> AuthenticatedIdentity {
+    throw WorkOSAuthError.authenticationFailed
   }
-
-  private func performLogoutCleanup() {
-    AppLog.supabase.notice("Performing logout cleanup for local caches")
-    let scheduleUpdater = MatchScheduleStatusUpdater(scheduleStore: scheduleStore)
-    self.matchVM = MatchViewModel(
-      history: self.historyStore,
-      haptics: IOSHaptics(),
-      lifecycleHaptics: IOSMatchLifecycleHaptics(),
-      scheduleStatusUpdater: scheduleUpdater)
-    Task { @MainActor in
-      do {
-        if let supabaseStore = journalStore as? SupabaseJournalRepository {
-          try await supabaseStore.wipeAllForLogout()
-        }
-      } catch {
-        AppLog.supabase
-          .error("Failed to wipe journal entries on sign-out: \(error.localizedDescription, privacy: .public)")
-      }
-    }
-  }
-}
-
-private struct UnitTestProfileSynchronizer: SupabaseUserProfileSynchronizing {
-  func syncIfNeeded(session: Session?) async throws {}
 }

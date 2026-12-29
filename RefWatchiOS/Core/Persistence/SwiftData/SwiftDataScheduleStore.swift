@@ -11,7 +11,7 @@ import RefWatchCore
 import SwiftData
 
 @MainActor
-final class SwiftDataScheduleStore: ScheduleStoring, ScheduleMetadataPersisting {
+final class SwiftDataScheduleStore: ScheduleStoring {
   private let container: ModelContainer
   let context: ModelContext
   private let dateProvider: () -> Date

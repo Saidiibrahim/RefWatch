@@ -32,27 +32,41 @@ final class WatchAggregateSyncCoordinator {
     self.decoder = decoder
   }
 
-  func ingestSnapshotData(_ data: Data) {
+  func ingestSnapshotData(_ data: Data, ownerID: UUID? = nil) {
     do {
       let payload = try decoder.decode(AggregateSnapshotPayload.self, from: data)
-      try ingestSnapshotPayload(payload, rawData: data)
+      let status = self.currentStatus()
+      if status.snapshotOwnerID != ownerID {
+        // A partial snapshot from the prior account cannot contribute chunks.
+        try self.chunkStore.reset()
+        self.mutateStatus {
+          $0.snapshotOwnerID = ownerID
+          $0.lastSnapshotGeneratedAt = nil
+          $0.pendingSnapshotChunks = 0
+        }
+      }
+      try ingestSnapshotPayload(payload, rawData: data, ownerID: ownerID)
     } catch {
-      self.log.error("Failed to decode aggregate snapshot: \(error.localizedDescription, privacy: .public)")
+      self.log.error("Failed to decode aggregate snapshot")
     }
   }
 
-  func enqueueDeltaEnvelope(_ envelope: AggregateDeltaEnvelope) {
+  func enqueueDeltaEnvelope(_ envelope: AggregateDeltaEnvelope, ownerID: UUID) {
+    if let existingOwner = envelope.ownerID, existingOwner != ownerID { return }
+    var envelope = envelope
+    envelope.ownerID = ownerID
     do {
       try self.deltaStore.enqueue(envelope)
       updateQueuedDeltaCount()
     } catch {
-      self.log.error("Failed to enqueue delta envelope: \(error.localizedDescription, privacy: .public)")
+      self.log.error("Failed to enqueue delta envelope")
     }
   }
 
-  func pendingDeltaEnvelopes() -> [AggregateDeltaEnvelope] {
+  func pendingDeltaEnvelopes(for ownerID: UUID) -> [AggregateDeltaEnvelope] {
     do {
       return try self.deltaStore.pendingDeltas().compactMap { record in
+        guard record.ownerID == ownerID else { return nil }
         guard
           let entity = AggregateSyncEntity(rawValue: record.entityRaw),
           let action = AggregateDeltaAction(rawValue: record.actionRaw),
@@ -60,7 +74,7 @@ final class WatchAggregateSyncCoordinator {
         else {
           self.log
             .error(
-              "Dropping delta with unknown metadata entity=\(record.entityRaw, privacy: .public) action=\(record.actionRaw, privacy: .public)")
+              "Dropping a change with invalid metadata")
           return nil
         }
         return AggregateDeltaEnvelope(
@@ -73,10 +87,11 @@ final class WatchAggregateSyncCoordinator {
           origin: origin,
           dependencies: record.dependencies,
           idempotencyKey: record.idempotencyKey,
-          requiresSnapshotRefresh: record.requiresSnapshotRefresh)
+          requiresSnapshotRefresh: record.requiresSnapshotRefresh,
+          ownerID: record.ownerID)
       }
     } catch {
-      self.log.error("Failed to load pending delta envelopes: \(error.localizedDescription, privacy: .public)")
+      self.log.error("Failed to load pending delta envelopes")
       return []
     }
   }
@@ -89,7 +104,7 @@ final class WatchAggregateSyncCoordinator {
     do {
       try self.deltaStore.markAttempted(ids: ids)
     } catch {
-      self.log.error("Failed to mark delta attempt: \(error.localizedDescription, privacy: .public)")
+      self.log.error("Failed to mark delta attempt")
     }
   }
 
@@ -111,13 +126,13 @@ final class WatchAggregateSyncCoordinator {
       notifyStatusChange()
       self.libraryDidChange?()
     } catch {
-      self.log.error("Failed to wipe aggregate state: \(error.localizedDescription, privacy: .public)")
+      self.log.error("Failed to wipe aggregate state")
     }
   }
 }
 
 extension WatchAggregateSyncCoordinator {
-  private func ingestSnapshotPayload(_ payload: AggregateSnapshotPayload, rawData: Data) throws {
+  private func ingestSnapshotPayload(_ payload: AggregateSnapshotPayload, rawData: Data, ownerID: UUID?) throws {
     guard self.shouldProcess(payload: payload) else {
       if payload.chunk != nil {
         try? self.chunkStore.removeChunks(for: payload.generatedAt)
@@ -126,13 +141,15 @@ extension WatchAggregateSyncCoordinator {
     }
 
     if let chunk = payload.chunk {
-      if chunk.index == 0 {
+      guard chunk.index >= 0, chunk.index < chunk.count else { return }
+      if self.currentStatus().lastSnapshotGeneratedAt != payload.generatedAt {
         try self.chunkStore.reset()
       }
       let records = try chunkStore.saveChunk(data: rawData, payload: payload)
       let remaining = max(chunk.count - records.count, 0)
       self.mutateStatus { status in
-        status.pendingSnapshotChunks = remaining
+        // Retain the final chunk until the assembled snapshot has been applied.
+        status.pendingSnapshotChunks = max(1, remaining)
         status.lastSnapshotGeneratedAt = payload.generatedAt
         if let settings = payload.settings {
           status.reachable = settings.connectivityStatus == .reachable
@@ -145,20 +162,20 @@ extension WatchAggregateSyncCoordinator {
       }
       guard remaining == 0, records.count == chunk.count else { return }
       let assembled = try assembleSnapshot(from: records)
+      try self.applySnapshot(assembled, ownerID: ownerID)
       try chunkStore.removeChunks(for: payload.generatedAt)
-      try self.applySnapshot(assembled)
     } else {
       try self.chunkStore.reset()
       try self.chunkStore.removeChunks(for: payload.generatedAt)
-      try self.applySnapshot(payload)
+      try self.applySnapshot(payload, ownerID: ownerID)
     }
   }
 
-  private func applySnapshot(_ payload: AggregateSnapshotPayload) throws {
-    try self.libraryStore.replaceLibrary(with: payload)
+  private func applySnapshot(_ payload: AggregateSnapshotPayload, ownerID: UUID?) throws {
+    try self.libraryStore.replaceLibrary(with: payload, ownerID: ownerID)
     let ackIds = Array(Set(payload.acknowledgedChangeIds))
     if ackIds.isEmpty == false {
-      try self.deltaStore.markAcknowledged(ids: ackIds)
+      try self.deltaStore.markAcknowledged(ids: ackIds, ownerID: ownerID)
     }
     let pendingDeltaCount = (try? self.deltaStore.pendingDeltas().count) ?? 0
     if ackIds.isEmpty == false {
@@ -247,13 +264,13 @@ extension WatchAggregateSyncCoordinator {
     if payload.generatedAt < lastGenerated {
       self.log
         .notice(
-          "Dropping stale snapshot payload generatedAt=\(payload.generatedAt as NSDate, privacy: .public) lastGenerated=\(lastGenerated as NSDate, privacy: .public)")
+          "Dropping a stale snapshot")
       return false
     }
     if payload.generatedAt == lastGenerated, status.pendingSnapshotChunks == 0 {
       self.log
         .notice(
-          "Dropping duplicate snapshot payload for generatedAt=\(payload.generatedAt as NSDate, privacy: .public)")
+          "Dropping a duplicate snapshot")
       return false
     }
     return true
@@ -266,7 +283,7 @@ extension WatchAggregateSyncCoordinator {
         status.queuedDeltas = pending
       }
     } catch {
-      self.log.error("Failed to refresh delta queue count: \(error.localizedDescription, privacy: .public)")
+      self.log.error("Failed to refresh delta queue count")
     }
   }
 

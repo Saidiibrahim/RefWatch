@@ -1,0 +1,10 @@
+// Clean simulator builds need no developer account. Devices use the local prefix.
+REFWATCH_SIMULATOR_PREFIX[sdk=iphonesimulator*] = app.refwatch.local
+REFWATCH_SIMULATOR_PREFIX[sdk=watchsimulator*] = app.refwatch.local
+BUNDLE_ID_PREFIX = $(REFWATCH_SIMULATOR_PREFIX)
+URL_SCHEME = refwatch
+
+#include? "Config.xcconfig"
+
+// Older local configurations may omit the group. Keep their existing container.
+REFWATCH_APP_GROUP = $(APP_GROUP_ID:default=group.refwatch.shared)

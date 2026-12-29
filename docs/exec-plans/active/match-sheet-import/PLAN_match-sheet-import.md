@@ -1,5 +1,7 @@
 # PLAN_match-sheet-import
 
+> Historical plan and test record. Read Clerk-era and Supabase source paths at baseline `9241a79`. For the current WorkOS candidate, use the [release procedure](../../../references/refwatch-release.md).
+
 ## Purpose / Big Picture
 Implement the simplified optional match-sheet contract for upcoming matches:
 - referees can save a fixture without any match sheets

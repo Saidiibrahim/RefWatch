@@ -28,7 +28,7 @@ struct Venue: Identifiable, Codable, Hashable, Sendable {
     /// Longitude coordinate for map integration (optional)
     var longitude: Double?
 
-    /// Supabase user ID who owns this venue
+    /// RefWatch account ID for this venue
     var ownerId: String
 
     /// When the venue was created

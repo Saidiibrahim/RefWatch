@@ -22,7 +22,7 @@ final class ModelContainerFactoryTests: XCTestCase {
         let schema = Schema([CompletedMatchRecord.self])
         let (container, store) = try ModelContainerFactory.makeStore(builder: MemoryOnlyBuilder(), schema: schema)
         XCTAssertEqual(container.configurations.first?.isStoredInMemoryOnly, true)
-        XCTAssertTrue(store is SwiftDataMatchHistoryStore)
+        XCTAssertTrue(store.context.container === container)
     }
 
     func testFactory_throws_whenAllBuildersFail() {

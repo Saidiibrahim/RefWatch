@@ -5,47 +5,40 @@ Use this guide when a build, test, or runtime issue needs structured triage.
 ## Before You Start
 - [ ] Capture the git SHA and branch.
 - [ ] Note Xcode + macOS versions (`xcodebuild -version`, `sw_vers`).
-- [ ] List connected devices and simulators (`xcrun simctl list devices available`).
+- [ ] Record physical-device availability separately from installed simulators. Use `xcrun simctl list devices available` to select a simulator.
 - [ ] Record SwiftLint/SwiftFormat versions if linting is involved.
 
 ## Quick Triage (Local)
 - [ ] Re-run the failing step locally with the same scheme and destination.
 - [ ] Confirm the linter config files are present: `.swiftlint.yml` and `.swiftformat`.
-- [ ] Clean DerivedData if the failure is non-deterministic:
-  - `rm -rf ~/Library/Developer/Xcode/DerivedData`
-- [ ] Reset simulators if UI or runtime failures persist:
-  - `xcrun simctl erase all`
+- [ ] Give a reproducibility run its own temporary DerivedData directory with `-derivedDataPath`.
+- [ ] For a clean-install comparison, use a dedicated simulator without existing test data.
 
 ## CI-Specific Checks
-- [ ] Compare the CI Xcode version with local Xcode.
-- [ ] Verify the CI simulator selection logs match the platform you expect.
-- [ ] Confirm lint steps run before build/test in `.github/workflows/ci.yml`.
+- [ ] Check [API CI](../../../.github/workflows/api.yml) for the source revision and the failing HTTP or database suite.
+- [ ] For Apple tests, capture the Xcode version, destination, and result bundle from the actual run. [Verification matrix](../testing/strategy.md)
 
 ## Common Failure Patterns
 
 ### SwiftLint / SwiftFormat
 - [ ] Verify binaries are installed and on PATH.
-- [ ] Run directly:
-  - `swiftlint --config .swiftlint.yml`
-  - `swiftformat --lint . --config .swiftformat`
+- [ ] From the repository root, run `./scripts/check-swift-changes.py RefWatchiOS/Core/Platform/Auth/WorkOSAuthError.swift` with the Swift files under review. It runs SwiftLint and SwiftFormat in check mode.
+- [ ] A CI caller that supplied `SWIFT_LINT_FILELIST` to Xcode should run `SWIFT_LINT_FILELIST="$list" ./scripts/check-swift-changes.py` once before `xcodebuild`. Use Python 3.9 or newer and list one existing repository-relative or absolute Swift source path per line. Omit deletions and use the destination of a rename. An empty list skips both tools. The old target phases could silently succeed after the underlying checker failed. Normal Xcode builds have no lint phase.
+- [ ] To isolate a failure, run `swiftlint lint --config .swiftlint.yml --force-exclude <file>` or `swiftformat --lint --config .swiftformat <file>`. Record the tool versions and distinguish earlier findings from new failures.
 
 ### Build or Test Failures
 - [ ] Re-run with a local result bundle to capture details:
   - `xcodebuild test -project RefWatch.xcodeproj -scheme "RefWatchiOS" -destination "<dest>" -resultBundlePath /tmp/RefWatch.xcresult`
-- [ ] Inspect the result bundle:
-  - `xcrun xccov view --report --only-targets /tmp/RefWatch.xcresult`
-  - `xcrun xcresulttool get --path /tmp/RefWatch.xcresult --format json > /tmp/xcresult.json`
+- [ ] Open the result bundle in Xcode. Review the failed assertion, selected configuration, and test attachments. Export an allowlisted excerpt when sharing.
 
 ### Simulator Pairing (watchOS)
 - [ ] Ensure a watchOS simulator exists and is available.
-- [ ] If watchOS tests fail to boot, try:
-  - `xcrun simctl shutdown all`
-  - `xcrun simctl boot "<watch-udid>"`
+- [ ] If watchOS tests fail to boot, restart the paired test simulator and retry the same destination.
 
 ### Runtime/Sync Issues (iOS ↔ watchOS)
-- [ ] Confirm WatchConnectivity is enabled in entitlements.
-- [ ] Verify the watch and iPhone simulators are paired.
-- [ ] Check console logs for `WCSession` activation errors.
+- [ ] Verify pairing and account assignment. Check `WCSession` activation and whether the watch is waiting for a durable iPhone receipt.
+- [ ] For a stale iPhone session or missing admission, check sanitized HTTP status and active release. [Account access](../../product-specs/account-access.md)
+- [ ] Use the [release procedure](../refwatch-release.md) to diagnose WorkOS delivery, database readiness, and deployment routing.
 
 ## What to Share in a Bug Report
 - [ ] Git SHA + branch

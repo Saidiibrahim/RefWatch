@@ -19,6 +19,8 @@
 "end_match_alert_message" = "This will finalize and save the match.";
 "save_failed_alert_title" = "Save Failed";
 "save_failed_alert_fallback" = "An unknown error occurred while saving.";
+"retry_save_cta" = "Retry Save";
+"save_failed_retry_message" = "Your match is still open. Retry Save to keep the result.";
 
 /* Kickoff */
 "kickoff_title" = "Kickoff";

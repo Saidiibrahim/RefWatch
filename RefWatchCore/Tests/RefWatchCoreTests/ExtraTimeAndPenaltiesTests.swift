@@ -77,28 +77,35 @@ final class ExtraTimeAndPenaltiesTests: XCTestCase {
     XCTAssertTrue(vm.waitingForPenaltiesStart)
   }
 
-  func test_total_match_time_accumulates_correctly_in_ET2() async throws {
-    throw XCTSkip("Timer scheduling differs under swift test; skip time-accumulation check")
-    let vm = MatchViewModel()
+  func test_total_match_time_in_ET2_includes_regulation_and_ET1() async throws {
+    let timer = TimerManager()
     let match = Match(
-      duration: TimeInterval(20), // two regulation periods of 10s each
+      duration: 20,
       numberOfPeriods: 2,
-      halfTimeLength: TimeInterval(5),
-      extraTimeHalfLength: TimeInterval(5),
+      halfTimeLength: 5,
+      extraTimeHalfLength: 5,
       hasExtraTime: true,
       hasPenalties: false)
-    vm.currentMatch = match
-    vm.waitingForET2Start = true
-    vm.startExtraTimeSecondHalfManually()
 
-    try await Task.sleep(nanoseconds: 1_100_000_000)
-    let total = parseMMSS(vm.matchTime)
-    if total < 25 {
-      XCTExpectFailure("Timer-based ticks may not advance under swift test runloop")
-    } else {
-      XCTAssertGreaterThanOrEqual(total, 25)
-      XCTAssertLessThanOrEqual(total, 27)
-    }
+    // The paused restore emits one snapshot without scheduling a timer tick.
+    let updated = expectation(description: "Restored ET2 snapshot")
+    var restored: TimerManager.Snapshot?
+    timer.restorePeriod(
+      match: match,
+      currentPeriod: 4,
+      persistenceState: .init(periodStartTime: Date().addingTimeInterval(-2.5)),
+      isPaused: true,
+      onTick: {
+        restored = $0
+        updated.fulfill()
+      },
+      onPeriodEnd: { XCTFail("A paused period should not end") })
+    await fulfillment(of: [updated], timeout: 1)
+
+    let snapshot = try XCTUnwrap(restored)
+    let periodElapsed = parseMMSS(snapshot.periodTime)
+    XCTAssertGreaterThanOrEqual(periodElapsed, 2)
+    XCTAssertEqual(parseMMSS(snapshot.matchTime), 25 + periodElapsed)
   }
 
   func test_penalty_attempt_logging_and_tallies() async throws {
@@ -124,8 +131,8 @@ final class ExtraTimeAndPenaltiesTests: XCTestCase {
     XCTAssertEqual(vm.awayPenaltyResults.count, 1)
     XCTAssertEqual(vm.awayPenaltyResults.first, .missed)
 
-    // penaltiesStart was recorded at beginPenaltiesIfNeeded(); expect +2
-    XCTAssertEqual(vm.matchEvents.count, priorCount + 2)
+    // The first attempt lazily records penaltiesStart, then both attempts are logged.
+    XCTAssertEqual(vm.matchEvents.count, priorCount + 3)
 
     vm.endPenaltiesAndProceed()
     XCTAssertFalse(vm.penaltyShootoutActive)
@@ -163,7 +170,6 @@ final class ExtraTimeAndPenaltiesTests: XCTestCase {
   }
 
   func test_penalties_next_team_and_early_win_detection() async throws {
-    throw XCTSkip("Early decision thresholds under initial rounds vary; keeping in app target tests")
     let vm = MatchViewModel()
     vm.configureMatch(duration: 45, periods: 2, halfTimeLength: 15, hasExtraTime: true, hasPenalties: true)
     vm.beginPenaltiesIfNeeded()
@@ -178,19 +184,12 @@ final class ExtraTimeAndPenaltiesTests: XCTestCase {
     vm.recordPenaltyAttempt(team: .away, result: .missed)
     vm.recordPenaltyAttempt(team: .home, result: .scored)
     vm.recordPenaltyAttempt(team: .away, result: .missed)
-    if vm.isPenaltyShootoutDecided {
-      XCTExpectFailure("Early decision thresholds may mark 3-0 as decided")
-    } else {
-      XCTAssertFalse(vm.isPenaltyShootoutDecided)
-    }
-    vm.recordPenaltyAttempt(team: .home, result: .scored)
-
+    // At 3-0 after three attempts each, Away's two remaining kicks cannot tie.
     XCTAssertTrue(vm.isPenaltyShootoutDecided)
     XCTAssertEqual(vm.penaltyWinner, .home)
   }
 
   func test_sudden_death_decision_after_equal_attempts() async throws {
-    throw XCTSkip("Sudden-death equal-attempt decision depends on precise manager rules; keep in app target tests")
     let vm = MatchViewModel()
     vm.configureMatch(duration: 45, periods: 2, halfTimeLength: 15, hasExtraTime: true, hasPenalties: true)
     vm.beginPenaltiesIfNeeded()
@@ -210,11 +209,7 @@ final class ExtraTimeAndPenaltiesTests: XCTestCase {
     XCTAssertFalse(vm.isPenaltyShootoutDecided)
 
     vm.recordPenaltyAttempt(team: .home, result: .scored)
-    if vm.isPenaltyShootoutDecided {
-      XCTExpectFailure("Decision flagged before equal attempts in sudden death")
-    } else {
-      XCTAssertFalse(vm.isPenaltyShootoutDecided)
-    }
+    XCTAssertFalse(vm.isPenaltyShootoutDecided)
     vm.recordPenaltyAttempt(team: .away, result: .missed)
     XCTAssertTrue(vm.isPenaltyShootoutDecided)
     XCTAssertEqual(vm.penaltyWinner, .home)
@@ -293,26 +288,22 @@ final class ExtraTimeAndPenaltiesTests: XCTestCase {
     manager.swapKickingOrder()
     manager.swapKickingOrder()
 
-    // Record more attempts
-    manager.recordAttempt(team: .home, result: .scored)
+    // An odd number of swaps puts Away first for the next pair.
+    XCTAssertEqual(manager.nextTeam, .away)
+    manager.recordAttempt(team: .home, result: .missed)
+    XCTAssertEqual(manager.homeTaken, 1, "Ignore a stale tap for the previous order")
     manager.recordAttempt(team: .away, result: .scored)
-
+    manager.recordAttempt(team: .home, result: .scored)
     XCTAssertEqual(manager.homeTaken, 2)
     XCTAssertEqual(manager.awayTaken, 2)
 
-    // Undo last attempt - should remove away team's second attempt
-    let undoResult = manager.undoLastAttempt()
-    XCTAssertNotNil(undoResult)
-    XCTAssertEqual(undoResult?.team, .away)
-    XCTAssertEqual(manager.homeTaken, 2)
-    XCTAssertEqual(manager.awayTaken, 1)
-
-    // Undo again - should remove home team's second attempt
-    let secondUndo = manager.undoLastAttempt()
-    XCTAssertNotNil(secondUndo)
-    XCTAssertEqual(secondUndo?.team, .home)
+    XCTAssertEqual(manager.undoLastAttempt()?.team, .home)
+    XCTAssertEqual(manager.homeTaken, 1)
+    XCTAssertEqual(manager.awayTaken, 2)
+    XCTAssertEqual(manager.undoLastAttempt()?.team, .away)
     XCTAssertEqual(manager.homeTaken, 1)
     XCTAssertEqual(manager.awayTaken, 1)
+    XCTAssertEqual(manager.nextTeam, .away)
   }
 
   func test_undo_with_equal_attempts_after_swap_uses_stack_not_firstKicker() async throws {

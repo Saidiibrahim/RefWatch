@@ -1,29 +1,22 @@
-# Shared Services & Protocols
+# Shared Services and Protocols
 
-## Service Catalog
-- `MatchHistoryService`: persists match data and exposes retrieval APIs.
-- `TimerManager`: orchestrates timers, period transitions, and break logic.
-- `PenaltyManager`: normalizes penalty tracking and associated alerts.
-- `MatchPersistence`: file system or cloud-backed storage helpers.
+## Match runtime
 
-## Protocol Conventions
-- `HapticsProviding`: watch/iOS adapters implement this to send context-specific haptics.
-- `MatchLifecycleHapticsProviding`: shared match flow uses this for lifecycle cues such as natural period boundary and halftime expiry.
-- `ConnectivityProviding`: abstract layer for future watch ↔︎ iPhone sync.
-- `AssistantProviding`: wraps the iOS assistant transport so feature views can consume it without coupling to the server proxy.
-- `MatchSheetImportProviding`: wraps the iPhone screenshot-to-match-sheet parser so upcoming-match views can import Photos screenshots without coupling to the OpenAI transport.
+- `MatchViewModel`, `TimerManager`, and `PenaltyManager` coordinate live timing, period decisions, and penalties in `RefWatchCore`.
+- `MatchViewModel` persists a `PendingPeriodBoundaryDecision` before requesting a natural-end cue. The platform adapter owns playback, cancellation, and the acknowledgment surface. Restoring the state does not repeat the foreground-only alert.
+- `MatchHistoryService` works with injected persistence and connectivity. Keep platform SDKs behind adapters. `HapticsProviding` and `MatchLifecycleHapticsProviding` express semantic cues.
 
-## Dependency Injection
-- Services are instantiated in feature ViewModels; rely on protocols for testing.
-- Keep shared services platform-agnostic. Inject adapters for platform differences (e.g., haptics, connectivity). The assistant transport and match-sheet import parser are iOS-only and should not be treated as watch-shared runtime services.
-- `TimerManager` and `MatchViewModel` emit semantic lifecycle cues through `MatchLifecycleHapticsProviding`; repeated-sequence playback and cancellation stay in platform adapters, not in shared services or views.
-- Shared core owns the explicit `PendingPeriodBoundaryDecision` state for natural period expiry. `MatchViewModel` transitions into that state before requesting `.periodBoundaryReached`, while the watch layer remains responsible only for foreground alert playback and acknowledgment UI.
+`MatchViewModel` owns the lifecycle and captures ownership when a fixture is selected or created. It writes a checkpoint containing both the event and updated counters for a goal, card, substitution, kick or Undo. A restarted fixture keeps its owner. Timer callbacks are tied to the relevant period. Returning to the match uses the live state first, then persisted state after a relaunch. [Match timer behavior](../../product-specs/match-timer.md)
 
-## Persistence & Sync
-- Short-term storage stays local on watch for responsiveness.
-- Unfinished-match persistence stores lifecycle decision state needed to restore referee-controlled continuation after a natural period boundary, but it does not persist foreground repeating-alert playback for automatic replay.
-- Planned enhancements include Supabase-backed sync triggered via connectivity adapters.
+## Device and cloud sync
 
-## Testing Strategy
-- Provide protocol-based mocks per service.
-- Focus on deterministic timer behaviors, `PendingPeriodBoundaryDecision` sequencing, lifecycle haptic dedupe/cancellation, restore behavior, and penalty edge cases.
+- `ConnectivitySyncProviding` separates match logic from WatchConnectivity. The watch retains the result until an account-qualified receipt confirms a durable iPhone save.
+- `AuthenticationProviding` and `AuthStateProviding` express current account state. The iPhone’s WorkOS adapter supplies a session through `SessionTokenProviding`. `AuthenticatedIdentityProviding` resolves the verified subject to the internal owner UUID via `/api/me`.
+- iPhone composes an account-specific SwiftData stack and injects remote adapters. Remote contracts, repositories, and offline backlogs live under `RefWatchiOS/Core/Platform/Backend/Sync/`. The existing `ownerSupabaseId` persisted and wire field remains for compatibility.
+- `BackendAPIClient` handles HTTP transport. Hono owns server authorization and Drizzle queries. The Watch runtime can record matches without a backend session.
+
+## iPhone-only services
+
+`AssistantProviding` and `MatchSheetImportProviding` give iPhone features a testable boundary for server-backed AI. The former streams a chat response and the latter returns a structured match sheet. Both use the account-aware backend transport. [Responses integration](../../references/openai_responses_api.md)
+
+Use fakes for timing, persistence, lifecycle cues, and account or transport transitions. Verify tactile cues and paired background delivery on physical Apple Watch and iPhone. [Testing strategy](../../references/testing/strategy.md)

@@ -115,7 +115,7 @@ struct WatchMatchLifecycleHapticsTests {
 }
 
 @MainActor
-private final class FakeWatchMatchLifecycleScheduler: WatchMatchLifecycleHapticScheduling {
+private final class FakeWatchMatchLifecycleScheduler: @MainActor WatchMatchLifecycleHapticScheduling {
   private struct Entry {
     let id: UUID
     let scheduledAt: TimeInterval

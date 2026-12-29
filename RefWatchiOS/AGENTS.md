@@ -17,7 +17,7 @@ Instructions for the iOS app. Applies to everything under `RefWatchiOS/`.
 - Use domain/services shared from the watch target via target membership; avoid watch‑only imports.
 
 ## Platform Adapters
-- Prefer `RefWatchiOS/Core/Platform` adapters (e.g., `IOSHaptics`, `ConnectivityClient`, AI assistant) accessed via protocols. Inject into view models/services. The assistant transport is server-backed; do not reintroduce client-side OpenAI credentials into the app target.
+- Prefer `RefWatchiOS/Core/Platform` adapters (e.g., `IOSHaptics`, `IOSConnectivitySyncClient`, AI assistant) accessed via protocols. Inject into view models/services. The assistant transport is server-backed; do not reintroduce client-side OpenAI credentials into the app target.
 
 ## Config & Secrets
 - See `RefWatchiOS/Config/` for `.xcconfig` usage. Never commit real secrets; use `Secrets.example.xcconfig` for placeholders. OpenAI credentials belong to the backend assistant proxy only and should not be added to iOS config files.

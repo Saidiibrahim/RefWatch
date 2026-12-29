@@ -28,7 +28,9 @@ final class InMemoryJournalStore: JournalEntryStoring {
   func upsert(_ entry: JournalEntry) async throws {
     var list = self.items[entry.matchId] ?? []
     if let idx = list.firstIndex(where: { $0.id == entry.id }) {
-      list[idx] = entry
+      var updated = entry
+      updated.updatedAt = Date()
+      list[idx] = updated
     } else {
       list.append(entry)
     }

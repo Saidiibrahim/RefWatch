@@ -1,52 +1,44 @@
-//
-//  SettingsAuthViewModel.swift
-//  RefWatchiOS
-//
-//  Handles account management interactions surfaced from the Settings tab.
-//
-
 import Combine
 import Foundation
-import OSLog
 
 @MainActor
 final class SettingsAuthViewModel: ObservableObject {
-  @Published var isPerformingAction: Bool = false
+  enum Action {
+    case signOut
+    case requestDeletion
+  }
+
+  @Published private(set) var action: Action?
   @Published var alertMessage: String?
+  private let auth: WorkOSAuthController
 
-  private let auth: SupabaseAuthController
-  private var cancellables = Set<AnyCancellable>()
-
-  init(auth: SupabaseAuthController) {
+  init(auth: WorkOSAuthController) {
     self.auth = auth
-
-    auth.$lastError
-      .receive(on: RunLoop.main)
-      .sink { [weak self] error in
-        guard let self else { return }
-        self.alertMessage = error?.errorDescription
-      }
-      .store(in: &cancellables)
   }
 
   func signOut() async {
-    await runAuthTask {
+    guard action == nil else { return }
+    action = .signOut
+    defer { action = nil }
+    do {
       try await auth.signOut()
+      alertMessage = nil
+    } catch {
+      alertMessage = WorkOSAuthError.signOutFailed.errorDescription
     }
   }
 
-  private func runAuthTask(_ action: () async throws -> Void) async {
-    guard isPerformingAction == false else { return }
-    isPerformingAction = true
-    defer { isPerformingAction = false }
-
+  func requestDeletion(_ submit: () async throws -> Void) async {
+    guard action == nil else { return }
+    action = .requestDeletion
+    defer { action = nil }
     do {
-      try await action()
+      try await submit()
       alertMessage = nil
+    } catch is CancellationError {
+      return
     } catch {
-      let mapped = SupabaseAuthError.map(error)
-      AppLog.supabase.error("Account action failed: \(error.localizedDescription, privacy: .public)")
-      alertMessage = mapped.errorDescription
+      alertMessage = "We couldn’t confirm your request. Try again to check whether it was received."
     }
   }
 }

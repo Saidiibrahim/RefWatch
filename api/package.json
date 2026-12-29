@@ -1,0 +1,45 @@
+{
+  "name": "@refwatch/api",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --local --env staging --ip 127.0.0.1",
+    "dev:pilot": "bash scripts/run-local-route-matrix.sh pilot",
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.shared.json && node scripts/check-runtime-boundary.mjs",
+    "test": "vitest run",
+    "test:db": "bash scripts/run-local-route-matrix.sh database",
+    "test:local:routes": "bash scripts/run-local-route-matrix.sh routes",
+    "test:contracts:node": "bash scripts/run-local-route-matrix.sh node",
+    "test:contracts:worker": "bash scripts/run-local-route-matrix.sh worker",
+    "test:contracts": "bash scripts/compare-hosts.sh",
+    "db:generate": "drizzle-kit generate",
+    "dry-run": "wrangler deploy --env production --dry-run",
+    "types:generate": "wrangler types --include-runtime=false --strict-vars=false --env-interface WorkerBindings",
+    "types:check": "npm run types:generate -- --check",
+    "check": "npm run typecheck && npm run types:check && npm test && npm run test:db && npm run test:local:routes && npm run test:contracts && npm run dry-run"
+  },
+  "dependencies": {
+    "@workos-inc/node": "^12.6.0",
+    "drizzle-orm": "^0.45.4",
+    "hono": "^5.0.6",
+    "jose": "^6.3.1",
+    "pg": "^8.23.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261225.1",
+    "@hono/node-server": "^2.2.0",
+    "@types/node": "^26.6.12",
+    "@types/pg": "^8.23.1",
+    "drizzle-kit": "^0.31.11",
+    "miniflare": "5.20261217.1",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.177.0"
+  },
+  "overrides": {
+    "@esbuild-kit/core-utils": {
+      "esbuild": "0.25.12"
+    }
+  }
+}

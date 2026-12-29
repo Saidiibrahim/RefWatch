@@ -50,7 +50,10 @@ final class PenaltiesStartFailureTests: XCTestCase {
       penaltyManager: failing)
 
     vm.configureMatch(duration: 90, periods: 2, halfTimeLength: 15, hasExtraTime: true, hasPenalties: true)
+    vm.createMatch()
+    vm.waitingForPenaltiesStart = true
     let ok = vm.startPenalties(withFirstKicker: .away)
+    XCTAssertTrue(vm.waitingForPenaltiesStart)
 
     XCTAssertFalse(ok)
     XCTAssertFalse(vm.penaltyShootoutActive)

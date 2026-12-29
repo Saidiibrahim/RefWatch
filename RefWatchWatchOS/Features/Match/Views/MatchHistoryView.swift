@@ -19,6 +19,7 @@ private let matchHistoryShortDateFormatter: DateFormatter = {
 struct MatchHistoryView: View {
   let matchViewModel: MatchViewModel
   @State private var items: [CompletedMatch] = []
+  @State private var localMatchIDs: Set<UUID> = []
   @Environment(\.scenePhase) private var scenePhase
   @Environment(\.theme) private var theme
   @EnvironmentObject private var aggregateEnvironment: AggregateSyncEnvironment
@@ -35,8 +36,17 @@ struct MatchHistoryView: View {
           .buttonStyle(.plain)
           .listRowInsets(self.rowInsets)
           .listRowBackground(Color.clear)
+            .swipeActions {
+              if self.localMatchIDs.contains(item.id) {
+                Button(role: .destructive) {
+                  self.matchViewModel.deleteCompletedMatch(id: item.id)
+                  self.reload()
+                } label: {
+                  Label("Remove from Watch", systemImage: "trash")
+                }
+              }
+            }
         }
-        .onDelete(perform: self.delete)
       }
     }
     .listStyle(.carousel)
@@ -45,16 +55,18 @@ struct MatchHistoryView: View {
     .background(self.theme.colors.backgroundPrimary)
     .navigationTitle("History")
     .onAppear(perform: self.reload)
-    .onChange(of: self.scenePhase) { phase, _ in
+    .onChange(of: self.scenePhase) { _, phase in
       if phase == .active { self.reload() }
     }
+    .onChange(of: self.aggregateEnvironment.ownerID) { _, _ in self.reload() }
   }
 
   private func reload() {
     // Merge local JSON history with inbound iPhone summaries persisted via aggregate store
     let local = self.matchViewModel.loadRecentCompletedMatches(limit: 100)
+    self.localMatchIDs = Set(local.map(\.id))
     let inbound: [CompletedMatch] = {
-      let records = (try? self.aggregateEnvironment.libraryStore.fetchInboundHistory(limit: 100, cutoffDays: 90)) ?? []
+      let records = self.aggregateEnvironment.loadInboundHistory()
       return records.map { rec in
         var match = Match(
           id: rec.id,
@@ -64,7 +76,12 @@ struct MatchHistoryView: View {
         match.awayScore = rec.awayScore
         match.competitionName = rec.competitionName
         match.venueName = rec.venueName
-        return CompletedMatch(id: rec.id, completedAt: rec.completedAt, match: match, events: [])
+        return CompletedMatch(
+          id: rec.id,
+          completedAt: rec.completedAt,
+          match: match,
+          events: [],
+          ownerId: self.aggregateEnvironment.ownerID?.uuidString)
       }
     }()
     // Deduplicate by id with smart conflict resolution:
@@ -87,14 +104,6 @@ struct MatchHistoryView: View {
     let merged = Array(byId.values)
       .sorted { $0.completedAt > $1.completedAt }
     self.items = Array(merged.prefix(100))
-  }
-
-  private func delete(at offsets: IndexSet) {
-    for index in offsets {
-      let id = self.items[index].id
-      self.matchViewModel.deleteCompletedMatch(id: id)
-    }
-    self.reload()
   }
 
   private var emptyState: some View {
@@ -127,10 +136,27 @@ struct MatchHistoryView: View {
 
 struct MatchHistoryDetailView: View {
   let snapshot: CompletedMatch
+  @Environment(\.dismiss) private var dismiss
+  @EnvironmentObject private var aggregateEnvironment: AggregateSyncEnvironment
 
   var body: some View {
-    MatchRecordsView(snapshot: self.snapshot)
-      .navigationTitle("Details")
+    Group {
+      if self.isVisible {
+        MatchRecordsView(snapshot: self.snapshot)
+      } else {
+        Text("Match unavailable")
+      }
+    }
+    .navigationTitle("Details")
+    .task(id: self.isVisible) {
+      if !self.isVisible { self.dismiss() }
+    }
+  }
+
+  private var isVisible: Bool {
+    guard let owner = self.snapshot.ownerId else { return true }
+    guard let ownerID = UUID(uuidString: owner) else { return false }
+    return ownerID == self.aggregateEnvironment.ownerID
   }
 }
 
@@ -218,6 +244,7 @@ struct MatchHistoryDetailView: View {
   NavigationStack {
     MatchHistoryDetailView(snapshot: sampleMatch)
   }
+  .environmentObject(makePreviewAggregateEnvironment())
   .watchPreviewChrome()
 }
 
@@ -231,6 +258,7 @@ struct MatchHistoryDetailView: View {
   NavigationStack {
     MatchHistoryDetailView(snapshot: sampleMatch)
   }
+  .environmentObject(makePreviewAggregateEnvironment())
   .watchPreviewChrome()
 }
 

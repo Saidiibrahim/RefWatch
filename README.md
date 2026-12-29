@@ -3,11 +3,11 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-watchOS%20%7C%20iOS-blue.svg)](https://developer.apple.com/watchos/)
 [![Swift](https://img.shields.io/badge/Swift-5.9-orange.svg)](https://swift.org/)
-[![Xcode](https://img.shields.io/badge/Xcode-26.2-147EFB.svg?logo=xcode&logoColor=white)](https://developer.apple.com/xcode/)
-[![Supabase](https://img.shields.io/badge/Supabase-Backend-3ECF8E.svg?logo=supabase&logoColor=white)](https://supabase.com)
-[![Supabase Auth](https://img.shields.io/badge/Supabase-Auth-3ECF8E.svg?logo=supabase&logoColor=white)](https://supabase.com/docs/guides/auth)
+[![Xcode](https://img.shields.io/badge/Xcode-27.3-147EFB.svg?logo=xcode&logoColor=white)](https://developer.apple.com/xcode/)
+[![Cloudflare Workers](https://img.shields.io/badge/Cloudflare-Workers-F38020.svg?logo=cloudflare&logoColor=white)](https://developers.cloudflare.com/workers/)
+[![WorkOS](https://img.shields.io/badge/WorkOS-AuthKit-6C47FF.svg)](https://workos.com/docs/sdks/ios)
+[![PlanetScale](https://img.shields.io/badge/PlanetScale-Postgres-000000.svg?logo=planetscale&logoColor=white)](https://planetscale.com/docs/postgres)
 [![OpenAI](https://img.shields.io/badge/OpenAI-Responses_API-412991.svg?logo=openai&logoColor=white)](https://platform.openai.com/docs/api-reference/responses)
-[![Google Sign-In](https://img.shields.io/badge/Google-Sign--In-4285F4.svg?logo=google&logoColor=white)](https://developers.google.com/identity/sign-in/ios)
 
 <table align="center">
   <tr>
@@ -16,7 +16,7 @@
   </tr>
 </table>
 
-A watchOS-first app designed for football/soccer referees to manage matches efficiently. The Apple Watch app is production-ready for on-pitch use, while the companion iOS app provides match library management, live mirroring, and post-match review.
+RefWatch helps football referees time matches and record incidents on Apple Watch. The companion iPhone app handles planning, match history, and post-match review.
 
 ## Table of Contents
 
@@ -29,9 +29,9 @@ A watchOS-first app designed for football/soccer referees to manage matches effi
     - [Match Library (iOS)](#match-library-ios)
   - [Tech Stack](#tech-stack)
   - [Quick Start](#quick-start)
-  - [Post-clone setup](#post-clone-setup)
     - [Prerequisites](#prerequisites)
-    - [Setup](#setup)
+    - [Apple apps](#apple-apps)
+    - [API](#api)
   - [Architecture](#architecture)
   - [Documentation](#documentation)
   - [Contributing](#contributing)
@@ -72,115 +72,36 @@ A watchOS-first app designed for football/soccer referees to manage matches effi
 |-------|-----------|---------|
 | UI Framework | SwiftUI | Declarative UI for watchOS and iOS |
 | Local Storage | SwiftData | On-device persistence |
-| Cloud Database | [Supabase](https://supabase.com) (PostgreSQL) | Match sync, team library, user data |
-| Authentication | Supabase Auth + [Google Sign-In SDK](https://github.com/google/GoogleSignIn-iOS) | Apple Sign-In, Google OAuth |
+| Backend API | [Cloudflare Workers](https://developers.cloudflare.com/workers/) + Hono | Authenticated sync and server-side integrations |
+| Cloud Database | [PlanetScale Postgres](https://planetscale.com/docs/postgres) via Hyperdrive, queried with Drizzle | Match sync, team library, user data |
+| Authentication | [WorkOS AuthKit](https://workos.com/docs/sdks/ios) | Hosted sign-in for invited iPhone users |
 | AI Assistant | [OpenAI Responses API](https://platform.openai.com) | Match analysis and referee assistance |
 
-The app works fully offline using SwiftData. When connected, data syncs to Supabase with automatic retry for failed uploads.
+Apple Watch records matches offline. On iPhone, **Sign In** opens WorkOS AuthKit. Use the email address on your invitation. The API admits approved WorkOS subjects and assigns ownership from RefWatch’s internal account ID. Pair and sign in before kickoff to sync results. A watch result recorded without an assigned account stays on the watch.
+
+The WorkOS candidate is in closed preparation for an invited pilot. Live WorkOS lifecycle delivery, managed PlanetScale recovery, and signed iPhone–Watch transfer are separate release checks. [Pilot plan](docs/exec-plans/active/backend-simplification/PLAN_backend-simplification.md) · [Release procedure](docs/references/refwatch-release.md)
 
 ## Quick Start
 
-## Post-clone setup
-
-- Run `./scripts/setup.sh` to generate `RefWatchiOS/Config/Config.xcconfig` with your Team ID, bundle prefix, app group, and URL scheme (local-only, gitignored).
-- Optional: copy `RefWatchiOS/Config/Secrets.example.xcconfig` to `RefWatchiOS/Config/Secrets.xcconfig` and add local app-facing values.
-- Optional: configure Google Sign-In credentials in `Secrets.xcconfig` (see setup step 5).
-
 ### Prerequisites
 
-- **Xcode 15.4+** (Swift 5.9)
-- **Apple Developer Account** (for device deployment)
-- **watchOS 11.0+** target device or simulator
-- **iOS 17.0+** for companion app (optional)
+- Xcode 27.3 was used to verify the current simulator builds. The app targets iOS 17.0 and watchOS 11.2 or later.
+- Use an Apple Developer team for signed physical-device builds. The priority devices are iPhone 15 Pro Max and Apple Watch Series 9 (45 mm).
+- API development uses Node.js 26 and local PostgreSQL command-line tools.
 
-**Optional cloud services:**
-- [Supabase](https://supabase.com/dashboard) — Cloud sync and authentication
-- [OpenAI](https://platform.openai.com) — AI assistant (uses gpt-5.4-mini)
-- [Google Cloud Console](https://console.cloud.google.com) — OAuth client ID for Google Sign-In
+### Apple apps
 
-### Setup
+1. Open `RefWatch.xcodeproj`, select **RefWatchiOS** or **RefWatch Watch App** and choose an installed simulator. [Base.xcconfig](RefWatchiOS/Config/Base.xcconfig) supplies simulator defaults. The Watch can time a match offline. The iPhone shows a setup message until sign-in is configured.
+2. For iPhone sign-in in Debug, use the [sandbox launcher](api/README.md#sign-in-with-the-sandbox-account) on a configured Mac or set `WORKOS_STAGING_CLIENT_ID` and `BACKEND_STAGING_API_BASE_URL` together in the ignored `RefWatchiOS/Config/WorkOS.Staging.local.xcconfig`. The callback is `ai.ibby.refwatch://auth/callback`. Keep simulator signing enabled for Keychain access.
+3. For physical devices, run `./scripts/setup.sh` to supply the team, bundle prefix and registered App Group. The Watch and widget use the same group for signing and storage. Preserve the installed group during upgrades. See [installation](docs/references/getting-started/installation.md).
 
-1. **Clone the repository**
-   ```bash
-   git clone https://github.com/yourusername/RefWatch.git
-   cd RefWatch
-   ```
+Production iPhone configuration supplies only the public `WORKOS_CLIENT_ID` and `BACKEND_API_BASE_URL`. See the [xcconfig example](RefWatchiOS/Config/Secrets.example.xcconfig) for URL syntax. Keep database credentials, WorkOS keys and webhook secrets, and OpenAI keys outside iOS configuration.
 
-2. **Run the setup script**
-   ```bash
-   chmod +x scripts/setup.sh
-   ./scripts/setup.sh
-   ```
-   This will prompt you for:
-   - Apple Development Team ID
-   - Bundle identifier prefix
-   - App Group identifier
-   - URL scheme
+### API
 
-   **Recommended:** Install git hooks to prevent committing secrets:
-   ```bash
-   ./scripts/install-git-hooks.sh
-   ```
+For an interactive pilot on the configured development Mac, run `cd api && npm run dev:pilot -- --ios`. The [sandbox instructions](api/README.md#sign-in-with-the-sandbox-account) cover setup, temporary data and cleanup. The closed staging Worker cannot yet serve synced accounts.
 
-3. **Configure App Group entitlements**
-
-   After running setup.sh, you must manually update the App Group in the entitlements files to match your App Group ID:
-
-   - `RefWatch Watch App.entitlements`
-   - `RefWatchWidgetsExtension.entitlements`
-
-   Replace `group.refwatch.shared` with your App Group ID (e.g., `group.yourcompany.refwatch`).
-
-   You'll also need to create the App Group in the Apple Developer portal:
-   1. Go to [Identifiers](https://developer.apple.com/account/resources/identifiers)
-   2. Click '+' and select 'App Groups'
-   3. Enter your App Group ID
-
-4. **Configure local app secrets** (required for cloud features)
-   ```bash
-   cp RefWatchiOS/Config/Secrets.example.xcconfig RefWatchiOS/Config/Secrets.xcconfig
-   ```
-   Edit `Secrets.xcconfig` with your local app-facing values if using cloud features.
-
-   **Environment Variables Reference:**
-
-   | Variable | Service | Description |
-   |----------|---------|-------------|
-   | `SUPABASE_URL` | Supabase | Your project URL |
-   | `SUPABASE_PUBLISHABLE_KEY` | Supabase | Public/anon key |
-   | `GID_CLIENT_ID` | Google | OAuth client ID |
-   | `GID_REVERSED_CLIENT_ID` | Google | Reversed client ID for URL scheme |
-
-   The assistant and match-sheet import flows no longer read `OPENAI_API_KEY` from the iOS app bundle or `Secrets.xcconfig`. OpenAI access is server-side only via Supabase edge functions.
-
-5. **Deploy the AI edge functions** (required for live assistant replies and screenshot import)
-   ```bash
-   supabase functions deploy assistant-responses --project-ref <project-ref>
-   supabase functions deploy match-sheet-parse --project-ref <project-ref>
-   supabase secrets set OPENAI_API_KEY=<server-side-openai-key> --project-ref <project-ref>
-   ```
-   Keep `OPENAI_API_KEY` in Supabase secrets only. Do not add it to the iOS project xcconfig files or Info.plist. The same secret is used by both `assistant-responses` and `match-sheet-parse`.
-
-6. **Google Sign-In setup** (optional)
-   - Create an OAuth 2.0 Client ID at [Google Cloud Console](https://console.cloud.google.com/apis/credentials)
-   - Select "iOS" as the application type and enter your bundle identifier
-   - Add the client ID to `GID_CLIENT_ID` in `Secrets.xcconfig`
-   - Add the reversed client ID (e.g., `com.googleusercontent.apps.YOUR_ID`) to `GID_REVERSED_CLIENT_ID`
-
-7. **Build and run**
-   ```bash
-   # Build watchOS app
-   xcodebuild -project RefWatch.xcodeproj \
-     -scheme "RefWatch Watch App" \
-     -destination 'platform=watchOS Simulator,name=Apple Watch Series 9 (45mm)' \
-     build
-
-   # Build iOS companion app
-   xcodebuild -project RefWatch.xcodeproj \
-     -scheme "RefWatchiOS" \
-     -destination 'platform=iOS Simulator,name=iPhone 15' \
-     build
-   ```
+From `api/`, install from the lockfile with `npm ci` and run `npm run check`. The database and HTTP suites use disposable loopback databases and synthetic accounts. They exercise the same Hono app through Node and local Workers. [API setup and tests](api/README.md)
 
 ## Architecture
 
@@ -188,31 +109,36 @@ RefWatch follows a feature-first MVVM architecture with clear separation between
 
 ```
 RefWatch/
-├── RefWatchWatchOS/     # watchOS app (production-first)
+├── api/                 # Cloudflare Worker/Hono API and Drizzle schema
+├── RefWatchWatchOS/     # watchOS app (match timer and events)
 │   ├── App/             # App entry point, navigation
-│   ├── Core/            # Shared services, components
+│   ├── Core/            # Watch services and components
 │   └── Features/        # Feature modules (Timer, Events, etc.)
 ├── RefWatchiOS/         # iOS companion app
 │   ├── App/             # App entry, tabs, routing
 │   ├── Core/            # Platform services, persistence
 │   └── Features/        # Feature modules
+├── RefWatchCore/        # Shared match domain and services
 ├── RefWatchWidgets/     # watchOS complications
 └── docs/                # Documentation
 ```
 
-See [Architecture Overview](docs/architecture/overview.md) for detailed documentation.
+See [Architecture Overview](docs/design-docs/architecture/overview.md) for detailed documentation.
 
 ## Documentation
 
-- [Installation & Tooling](docs/getting-started/installation.md)
-- [Running the App](docs/getting-started/running.md)
-- [Architecture Overview](docs/architecture/overview.md)
-- [Testing Strategy](docs/testing/strategy.md)
-- [Contributing Guide](docs/process/contributing.md)
+- [Installation and tooling](docs/references/getting-started/installation.md)
+- [Running the Apple apps](docs/references/getting-started/running.md)
+- [Architecture Overview](docs/design-docs/architecture/overview.md)
+- [API development and testing](api/README.md)
+- [Pilot release and recovery](docs/references/refwatch-release.md)
+- [Retired migration tooling](docs/exec-plans/active/backend-simplification/evidence/retirement.md)
+- [Testing Strategy](docs/references/testing/strategy.md)
+- [Contributing Guide](docs/references/process/contributing.md)
 
 ## Contributing
 
-We welcome contributions! Please see our [Contributing Guide](docs/process/contributing.md) for details on:
+We welcome contributions! Please see our [Contributing Guide](docs/references/process/contributing.md) for details on:
 
 - Branch naming conventions
 - Development workflow
@@ -223,7 +149,7 @@ Before contributing, please read our [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Security
 
-For security vulnerabilities, please see our [Security Policy](SECURITY.md) for responsible disclosure guidelines.
+See [security architecture](docs/SECURITY.md) and [responsible disclosure](SECURITY.md).
 
 ## License
 

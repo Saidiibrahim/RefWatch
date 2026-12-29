@@ -23,19 +23,21 @@ final class ConnectivitySyncController: ObservableObject {
     private var externalAckProvider: () -> [UUID] = { [] }
 
     init(
-        history: MatchHistoryStoring,
-        auth: SupabaseAuthStateProviding,
+        history: WatchMatchHistoryStoring,
+        auth: AuthStateProviding,
         teamStore: TeamLibraryStoring,
         competitionStore: CompetitionLibraryStoring,
         venueStore: VenueLibraryStoring,
-        scheduleStore: ScheduleStoring
+        scheduleStore: ScheduleStoring,
+        diagnosticsNotifications: NotificationCenter = .default
     ) {
         let mediaHandler = SystemMusicMediaCommandHandler()
         self.client = IOSConnectivitySyncClient(
             history: history,
             auth: auth,
             scheduleStore: scheduleStore,
-            mediaHandler: mediaHandler
+            mediaHandler: mediaHandler,
+            diagnosticsNotifications: diagnosticsNotifications
         )
         self.aggregateCoordinator = AggregateSyncCoordinator(
             teamStore: teamStore,
@@ -45,7 +47,8 @@ final class ConnectivitySyncController: ObservableObject {
             historyStore: history,
             auth: auth,
             client: client,
-            builder: AggregateSnapshotBuilder()
+            builder: AggregateSnapshotBuilder(),
+            diagnosticsNotifications: diagnosticsNotifications
         )
 
         guard
@@ -57,7 +60,7 @@ final class ConnectivitySyncController: ObservableObject {
             fatalError("Aggregate delta coordinator requires repositories to conform to Aggregate*Applying")
         }
 
-        let ackStore = AggregateDeltaAckStore()
+        let ackStore = AggregateDeltaAckStore(ownerID: auth.currentUserId.flatMap(UUID.init(uuidString:)))
         self.aggregateAckStore = ackStore
         self.deltaCoordinator = AggregateDeltaCoordinator(
             teamRepository: teamAggregate,
@@ -67,7 +70,8 @@ final class ConnectivitySyncController: ObservableObject {
             ackStore: ackStore,
             snapshotRefreshHandler: { [weak aggregateCoordinator] in
                 aggregateCoordinator?.requestSnapshotRefresh()
-            }
+            },
+            diagnosticsNotifications: diagnosticsNotifications
         )
 
         aggregateCoordinator.acknowledgedChangeIdsProvider = { [weak self] in
@@ -94,12 +98,18 @@ final class ConnectivitySyncController: ObservableObject {
     }
 
     func start() {
+        if isActive {
+            client.activate()
+            return
+        }
         isActive = true
+        client.setAggregateDeltaHandler(deltaCoordinator)
         client.activate()
         aggregateCoordinator.start()
     }
 
     func stop() {
+        guard isActive else { return }
         isActive = false
         client.deactivate()
         client.setAggregateDeltaHandler(nil)

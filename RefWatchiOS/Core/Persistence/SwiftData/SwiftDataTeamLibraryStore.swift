@@ -12,11 +12,11 @@ import RefWatchCore
 import SwiftData
 
 @MainActor
-final class SwiftDataTeamLibraryStore: TeamLibraryStoring, TeamLibraryMetadataPersisting {
+final class SwiftDataTeamLibraryStore: TeamLibraryStoring {
   private let container: ModelContainer
   let context: ModelContext
   private let auth: AuthenticationProviding
-  private let log = AppLog.supabase
+  private let log = AppLog.library
   private let changesSubject: CurrentValueSubject<[TeamRecord], Never>
 
   init(container: ModelContainer, auth: AuthenticationProviding) {
@@ -28,7 +28,7 @@ final class SwiftDataTeamLibraryStore: TeamLibraryStoring, TeamLibraryMetadataPe
       initial = try self.context.fetch(FetchDescriptor<TeamRecord>(sortBy: [SortDescriptor(\.name, order: .forward)]))
     } catch {
       self.log.error(
-        "Failed to load initial teams for publisher bootstrap: \(error.localizedDescription, privacy: .public)")
+        "Failed to load initial teams for publisher bootstrap")
       initial = []
     }
     self.changesSubject = CurrentValueSubject(initial)
@@ -144,13 +144,6 @@ final class SwiftDataTeamLibraryStore: TeamLibraryStoring, TeamLibraryMetadataPe
     self.publishChanges()
   }
 
-  func persistMetadataChanges(for team: TeamRecord) throws {
-    _ = try self.requireSignedIn(operation: "persist team metadata")
-    // Metadata adjustments do not require additional mutations; simply saving commits changes.
-    try self.context.save()
-    self.publishChanges()
-  }
-
   func wipeAllForLogout() throws {
     let teams = try context.fetch(FetchDescriptor<TeamRecord>())
     for team in teams {
@@ -176,7 +169,7 @@ final class SwiftDataTeamLibraryStore: TeamLibraryStoring, TeamLibraryMetadataPe
       let all = try loadAllTeams()
       self.changesSubject.send(all)
     } catch {
-      self.log.error("Failed to publish team changes: \(error.localizedDescription, privacy: .public)")
+      self.log.error("Failed to publish team changes")
     }
   }
 

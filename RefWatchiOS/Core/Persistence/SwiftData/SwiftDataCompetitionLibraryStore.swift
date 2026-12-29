@@ -15,22 +15,17 @@ import SwiftData
 /// SwiftData implementation for competition library persistence
 @MainActor
 final class SwiftDataCompetitionLibraryStore: CompetitionLibraryStoring {
-  private let container: ModelContainer
-  private let auth: SupabaseAuthStateProviding
-  private let log = AppLog.supabase
+  let context: ModelContext
+  private let auth: AuthStateProviding
+  private let log = AppLog.library
   private let changesSubject = PassthroughSubject<[CompetitionRecord], Never>()
-
-  /// Computed property to access the main context
-  var context: ModelContext {
-    self.container.mainContext
-  }
 
   var changesPublisher: AnyPublisher<[CompetitionRecord], Never> {
     self.changesSubject.eraseToAnyPublisher()
   }
 
-  init(container: ModelContainer, auth: SupabaseAuthStateProviding) {
-    self.container = container
+  init(container: ModelContainer, auth: AuthStateProviding) {
+    self.context = ModelContext(container)
     self.auth = auth
   }
 
@@ -72,7 +67,6 @@ final class SwiftDataCompetitionLibraryStore: CompetitionLibraryStoring {
     self.context.insert(record)
     try self.context.save()
 
-    self.log.info("Created competition: \(name, privacy: .public)")
     self.notifyChanges()
 
     return record
@@ -88,7 +82,6 @@ final class SwiftDataCompetitionLibraryStore: CompetitionLibraryStoring {
 
     try self.context.save()
 
-    self.log.info("Updated competition: \(competition.name, privacy: .public)")
     self.notifyChanges()
   }
 
@@ -100,7 +93,6 @@ final class SwiftDataCompetitionLibraryStore: CompetitionLibraryStoring {
     self.context.delete(competition)
     try self.context.save()
 
-    self.log.info("Deleted competition: \(competition.name, privacy: .public)")
     self.notifyChanges()
   }
 
@@ -115,19 +107,19 @@ final class SwiftDataCompetitionLibraryStore: CompetitionLibraryStoring {
   }
 
   func refreshFromRemote() async throws {
-    // SwiftData store does not talk to remote directly; Supabase repository handles pulls.
+    // The sync repository pulls remote changes.
   }
 
   // MARK: - Internal Helpers
 
   /// Notify observers that competitions changed
-  private func notifyChanges() {
+  func notifyChanges() {
     do {
       let all = try loadAll()
       self.changesSubject.send(all)
     } catch {
       self.log.error(
-        "Failed to load competitions for change notification: \(error.localizedDescription, privacy: .public)")
+        "Failed to load competitions for change notification")
     }
   }
 

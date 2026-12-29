@@ -1,31 +1,19 @@
 # OpenAI Responses API Integration
 
-This document captures the RefWatch assistant path after the move to a server-backed multimodal Responses flow. The iOS app now sends draft turns to a Supabase Edge Function, and that function forwards the request to OpenAI's Responses API.
+The iPhone sends assistant and match-sheet requests through its active RefWatch account to Hono on Workers. The API checks the WorkOS session and admission before calling OpenAI. The OpenAI key stays on the Worker.
 
-## Overview
+| Flow | RefWatch route | Upstream response |
+| --- | --- | --- |
+| Assistant | `POST /api/assistant/responses` | SSE, default `gpt-5.4-mini`, with `stream: true` and `store: false`. |
+| Match-sheet import | `POST /api/match-sheet/parse` | One strict JSON response, with `stream: false` and `store: false`. |
 
-- **Primary iOS client**: `RefWatchiOS/Core/Platform/AI/OpenAIAssistantService.swift`
-- **Protocol**: `AssistantProviding`
-- **Proxy transport**: authenticated Supabase Edge Function
-- **Upstream endpoint**: `POST https://api.openai.com/v1/responses`
-- **Transport**: Server-Sent Events with `stream: true`
-- **Model tier**: `gpt-5.4-mini`
-- **Conversation policy**: stateless replay in this wave, `store: false`
+Both routes use `POST https://api.openai.com/v1/responses`. The iPhone assistant uses `AssistantProviding` and `BackendAssistantAPI`. Match-sheet import can send multiple screenshot images and gets `parsedSheet`, `warnings`, `extractedTeamName`, and `terminalStatus`. Preserve visible shirt numbers and order when legible and flag ambiguous or unreadable entries. Keep the parsed result transient until the referee saves the draft.
 
-The app no longer stores or reads an OpenAI API key from the bundle. The assistant surface remains iOS-only.
-
-## Structured Extraction for Match-Sheet Import
-
-The upcoming-match screenshot import flow uses the same Responses API family, but it is a separate non-streaming parser contract rather than a chat transcript contract.
-
-- **Request shape**: a single user turn can carry multiple `input_image` parts so a complete sheet can be reconstructed from several screenshots.
-- **Response shape**: use `text.format` with a strict JSON schema so the model returns one structured payload with `parsedSheet`, `warnings`, `extractedTeamName`, and `terminalStatus`.
-- **Behavioral rules**: the prompt should forbid inventing unseen players, allow shirt numbers to be `null` when unreadable, preserve visible order when it is clear, and surface ambiguity instead of guessing.
-- **Persistence policy**: keep `store: false` and treat the parsed result as transient until the referee confirms the draft in the upcoming-match editor.
+[iPhone assistant spec](../product-specs/assistant.md) · [Match-sheet spec](../product-specs/scheduled-match-sheets.md) · [Backend proxy](../../api/README.md)
 
 ## Request Construction
 
-The edge function forwards multimodal turns using the Responses `input` array. Local Photos attachments are normalized to JPEG and encoded as a base64 data URL before the request is sent upstream.
+The Worker route forwards multimodal turns using the Responses `input` array. Local Photos attachments are normalized to JPEG and encoded as a base64 data URL before the request is sent upstream.
 
 ```jsonc
 {
@@ -49,7 +37,7 @@ Implementation notes:
 
 - The `input` array is built from the current assistant history plus the in-flight user turn.
 - Empty text is allowed when an image is attached; empty text with no image remains invalid.
-- `previous_response_id` is intentionally deferred for this wave so the assistant remains stateless and easy to reason about.
+- RefWatch sends the current turn and conversation context with each request.
 
 ## Streaming Events
 
@@ -63,18 +51,11 @@ The current Responses parser should handle the following events:
 | `response.failed` | Terminate the stream and surface the upstream failure |
 | `error` | Terminate the stream and surface the transport failure |
 
-Other lifecycle events such as `response.output_text.done`, `response.content_part.done`, and `response.output_item.done` are currently ignored/logged rather than treated as errors. That keeps the assistant resilient when OpenAI adds new event types while still terminating on the documented success/failure states above.
+The parser skips unhandled lifecycle events and closes on a known terminal event. The Worker releases its database connection before streaming and cancels the upstream response on disconnect.
 
-## Logging & Diagnostics
+## Diagnostics
 
-For easier debugging in Xcode or proxy logs:
-
-- Request-preparation logs should identify the selected model and whether an image was attached.
-- SSE logs should show the upstream event type and terminal status.
-- HTTP error status codes should capture the response body when available.
-- Token usage metrics can still be surfaced after completion if the proxy chooses to forward them.
-
-If the UI fails to update, confirm that `response.output_text.delta` messages are being observed by the proxy and forwarded to the app. Missing deltas usually point to payload construction or SSE parsing issues.
+Capture the status, stage, and upstream request ID where available. Keep bearer tokens, image contents, prompts, and raw provider error bodies out of logs and screenshots. A 401 calls for sign-in again. A 403 may indicate missing admission, revocation, or pending account deletion. A 503 can mean a closed write gate, unavailable identity or database services, or missing server-side AI configuration. [Release and staging checks](refwatch-release.md)
 
 ## Testing
 
@@ -86,18 +67,4 @@ Unit coverage should live in `RefWatchiOSTests/OpenAIAssistantServiceTests.swift
 
 When running `xcodebuild test`, use an available iOS simulator runtime for the RefWatchiOS scheme. The exact simulator name may differ across machines.
 
-## Troubleshooting Checklist
-
-1. **No streaming text** → Verify the proxy forwards `response.output_text.delta` and that the parser flushes each SSE event frame.
-2. **HTTP 401/403** → Confirm the Supabase JWT and server-side OpenAI secret are configured; the iOS bundle no longer carries an OpenAI key.
-3. **UI stuck on stub messaging** → Ensure the server-backed assistant path is enabled and `StubAssistantService` is only being used as the fallback.
-4. **Rate limits or server errors** → Surface the upstream `response.failed` payload in logs before changing the client-side parser.
-
-## Future Enhancements
-
-- Introduce `previous_response_id` only if the product needs server-managed conversation state.
-- Surface token usage/stats to the UI or analytics pipeline.
-- Add tool/function calling once the assistant contract stabilizes.
-- Consider a Files API upload path only if image sizes or retention requirements outgrow the current data URL approach.
-
-_Last updated: 2026-03-26_
+Across both local hosts, tests inject AI responses to check the first SSE chunk, cancellation, request limits, safe error responses, and the match-sheet contract. An authenticated live image request is a separate pilot check. [Testing strategy](testing/strategy.md)

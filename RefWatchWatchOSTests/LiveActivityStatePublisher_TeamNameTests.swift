@@ -11,7 +11,7 @@ struct LiveActivityStatePublisherTeamNameTests {
         let viewModel = MatchViewModel(history: InMemoryHistory())
         let publisher = LiveActivityStatePublisher()
 
-        var match = Match(id: UUID(), homeTeam: "Real Madrid", awayTeam: "Barcelona")
+        let match = Match(id: UUID(), homeTeam: "Real Madrid", awayTeam: "Barcelona")
         viewModel.currentMatch = match
         viewModel.startMatch()
 

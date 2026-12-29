@@ -8,6 +8,8 @@ Execution plans and granular task files are the canonical workflow tracker for n
 - Tech debt ledger: `tech-debt-tracker.md`
 
 ## Active Plans
+- [Backend simplification and WorkOS](active/backend-simplification/PLAN_backend-simplification.md) — [local acceptance](active/backend-simplification/evidence/successor.md) and closed staging verified. [Managed pilot and recovery](../references/refwatch-release.md) and provider retirement remain open.
+- [Backend migration history](active/backend-platform-migration/PLAN_backend-platform-migration.md) — closed beta.4 at `9241a79`. Historical activation, deployment and retirement evidence only.
 - `active/assistant-multimodal-refresh/PLAN_assistant-multimodal-refresh.md`
 - `active/match-records-confirmation/PLAN_match-records-confirmation.md`
 - `active/match-sheet-import/PLAN_match-sheet-import.md`

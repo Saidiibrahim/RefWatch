@@ -179,7 +179,7 @@ struct SubstitutionFlow: View {
     return MatchParticipantSelectionResolver.resolve(
       match: match,
       team: self.teamSide,
-      libraryTeams: self.matchViewModel.libraryTeams,
+      libraryTeams: self.matchViewModel.participantLibraryTeams,
       events: self.matchViewModel.matchEvents)
   }
 
@@ -474,7 +474,9 @@ private struct SubstitutionPlayerSelectionView: View {
   }
 
   private func selectionOrder(for player: SubstitutionSelectablePlayer) -> Int? {
-    guard let index = self.selections.firstIndex(where: { $0.participantId == player.participantId }) else { return nil }
+    guard let index = self.selections.firstIndex(where: { $0.participantId == player.participantId }) else {
+        return nil
+    }
     return index + 1
   }
 

@@ -94,7 +94,7 @@ public final class PenaltyManager: PenaltyManaging {
   }
 
   public func recordAttempt(team: TeamSide, result: PenaltyAttemptDetails.Result, playerNumber: Int? = nil) {
-    guard self.isActive else { return }
+    guard self.isActive, !self.isDecided, team == self.nextTeam else { return }
     let round = (team == .home ? self.homeTaken : self.awayTaken) + 1
     let details = PenaltyAttemptDetails(result: result, playerNumber: playerNumber, round: round)
     self.onAttempt?(team, details)
@@ -150,7 +150,7 @@ public final class PenaltyManager: PenaltyManaging {
   }
 
   public func swapKickingOrder() {
-    guard self.isActive else { return }
+    guard self.isActive, !self.isDecided else { return }
     self.firstKicker = self.firstKicker == .home ? .away : .home
     self.hasChosenFirstKicker = true
   }
@@ -221,7 +221,10 @@ public final class PenaltyManager: PenaltyManaging {
     let homeRem = max(0, initialRounds - self.homeTaken)
     let awayRem = max(0, initialRounds - self.awayTaken)
 
-    if self.homeTaken <= self.initialRounds || self.awayTaken <= self.initialRounds {
+    // Initial-round early-decision math only applies while both teams are still
+    // completing that phase. Once either side starts sudden death, the other
+    // side must be allowed its matching attempt before a winner is declared.
+    if self.homeTaken <= self.initialRounds && self.awayTaken <= self.initialRounds {
       if self.homeScored > self.awayScored + awayRem { self.decide(.home); return }
       if self.awayScored > self.homeScored + homeRem { self.decide(.away); return }
     }

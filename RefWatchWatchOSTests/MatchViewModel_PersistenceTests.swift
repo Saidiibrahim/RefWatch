@@ -31,7 +31,7 @@ struct MatchViewModel_PersistenceTests {
         vm.recordGoal(team: .home, goalType: .regular, playerNumber: 9)
 
         // Finalize
-        vm.finalizeMatch()
+        #expect(vm.finalizeMatch())
 
         // Verify snapshot saved
         #expect(mock.saved.count == 1)
@@ -60,10 +60,11 @@ struct MatchViewModel_PersistenceTests {
         vm.configureMatch(duration: 90, periods: 2, halfTimeLength: 15, hasExtraTime: false, hasPenalties: false)
         vm.createMatch()
 
-        vm.finalizeMatch()
-
-        // Error should be surfaced but finalize still clears state
+        #expect(!vm.finalizeMatch())
         #expect(vm.lastPersistenceError != nil)
-        #expect(vm.currentMatch == nil)
+        #expect(vm.currentMatch != nil)
+        #expect(vm.isFullTime)
+        #expect(vm.isFinalSavePending)
+        #expect(!vm.matchCompleted)
     }
 }

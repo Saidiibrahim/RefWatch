@@ -79,7 +79,7 @@ struct MatchRootView: View {
     self.shouldRestorePersistedSessionOnLaunch = shouldRestorePersistedSessionOnLaunch
   }
 
-#if DEBUG
+  #if DEBUG
   @MainActor
   init(previewConfiguration: MatchRootPreviewConfiguration) {
     self.init(
@@ -92,7 +92,7 @@ struct MatchRootView: View {
       livePublisher: previewConfiguration.livePublisher,
       shouldRestorePersistedSessionOnLaunch: false)
   }
-#endif
+  #endif
 
   var body: some View {
     ZStack {
@@ -164,9 +164,7 @@ struct MatchRootView: View {
               matchViewModel: self.matchViewModel,
               lifecycle: self.lifecycle)
           case .finished:
-            FullTimeView(
-              matchViewModel: self.matchViewModel,
-              lifecycle: self.lifecycle)
+            FullTimeView(matchViewModel: self.matchViewModel)
           }
         }
         .navigationDestination(for: MatchRoute.self) { route in
@@ -200,16 +198,33 @@ struct MatchRootView: View {
       self.latestSummary = self.matchViewModel.latestCompletedMatchSummary()
     }
     .task {
-      self.matchViewModel.updateLibrary(with: self.aggregateEnvironment.librarySnapshot)
+      self.matchViewModel.updateLibrary(
+        with: self.aggregateEnvironment.librarySnapshot, ownerID: self.aggregateEnvironment.ownerID)
     }
     .onReceive(self.aggregateEnvironment.$librarySnapshot) { snapshot in
-      self.matchViewModel.updateLibrary(with: snapshot)
+      self.matchViewModel.updateLibrary(with: snapshot, ownerID: self.aggregateEnvironment.ownerID)
+    }
+    .onChange(of: self.aggregateEnvironment.ownerID) { _, _ in
+      self.latestSummary = self.matchViewModel.latestCompletedMatchSummary()
     }
     .onChange(of: self.scenePhase) { _, newPhase in
+      #if DEBUG
       MatchAlertInvestigationLogger.timestamped(
-        "matchRoot.scenePhase newPhase=\(self.debugScenePhaseName(newPhase)) lifecycleState=\(String(describing: self.lifecycle.state)) runtimeStatus=\(self.debugRuntimeStatusName(self.backgroundRuntimeController.status)) hasActiveAlert=\(self.lifecycleHaptics.activeAlert != nil) waitingForHalfTimeStart=\(self.matchViewModel.waitingForHalfTimeStart) pendingPeriodBoundaryDecision=\(self.matchViewModel.pendingPeriodBoundaryDecision?.rawValue ?? "none") isPaused=\(self.matchViewModel.isPaused) isMatchInProgress=\(self.matchViewModel.isMatchInProgress)")
+        """
+        matchRoot.scenePhase \
+        newPhase=\(self.debugScenePhaseName(newPhase)) \
+        lifecycleState=\(String(describing: self.lifecycle.state)) \
+        runtimeStatus=\(self.debugRuntimeStatusName(self.backgroundRuntimeController.status)) \
+        hasActiveAlert=\(self.lifecycleHaptics.activeAlert != nil) \
+        waitingForHalfTimeStart=\(self.matchViewModel.waitingForHalfTimeStart) \
+        pendingPeriodBoundaryDecision=\(self.matchViewModel.pendingPeriodBoundaryDecision?.rawValue ?? "none") \
+        isPaused=\(self.matchViewModel.isPaused) \
+        isMatchInProgress=\(self.matchViewModel.isMatchInProgress)
+        """)
+      #endif
       switch newPhase {
       case .active:
+        self.aggregateEnvironment.connectivity.flushCompletedMatches()
         self.matchViewModel.reconcileBackgroundRuntimeSession()
         self.resumeUnfinishedMatchIfNeeded()
       case .inactive:
@@ -224,14 +239,30 @@ struct MatchRootView: View {
         break
       }
     }
+    #if DEBUG
     .onChange(of: self.lifecycleHaptics.activeAlert?.id) { oldValue, newValue in
       MatchAlertInvestigationLogger.timestamped(
-        "matchRoot.activeAlert old=\(oldValue?.uuidString ?? "none") new=\(newValue?.uuidString ?? "none") cue=\(self.lifecycleHaptics.activeAlert?.cue.debugName ?? "none") scenePhase=\(self.debugScenePhaseName(self.scenePhase)) lifecycleState=\(String(describing: self.lifecycle.state)) runtimeStatus=\(self.debugRuntimeStatusName(self.backgroundRuntimeController.status))")
+        """
+        matchRoot.activeAlert \
+        old=\(oldValue?.uuidString ?? "none") \
+        new=\(newValue?.uuidString ?? "none") \
+        cue=\(self.lifecycleHaptics.activeAlert?.cue.debugName ?? "none") \
+        scenePhase=\(self.debugScenePhaseName(self.scenePhase)) \
+        lifecycleState=\(String(describing: self.lifecycle.state)) \
+        runtimeStatus=\(self.debugRuntimeStatusName(self.backgroundRuntimeController.status))
+        """)
     }
     .onChange(of: self.backgroundRuntimeController.status) { oldValue, newValue in
       MatchAlertInvestigationLogger.timestamped(
-        "matchRoot.runtimeStatus old=\(self.debugRuntimeStatusName(oldValue)) new=\(self.debugRuntimeStatusName(newValue)) scenePhase=\(self.debugScenePhaseName(self.scenePhase)) hasActiveAlert=\(self.lifecycleHaptics.activeAlert != nil)")
+        """
+        matchRoot.runtimeStatus \
+        old=\(self.debugRuntimeStatusName(oldValue)) \
+        new=\(self.debugRuntimeStatusName(newValue)) \
+        scenePhase=\(self.debugScenePhaseName(self.scenePhase)) \
+        hasActiveAlert=\(self.lifecycleHaptics.activeAlert != nil)
+        """)
     }
+    #endif
     .onOpenURL { url in
       // Deep link from Smart Stack widget
       guard url.scheme == "refwatch" else { return }
@@ -244,11 +275,11 @@ struct MatchRootView: View {
         consumeWidgetCommand()
       }
     }
-    .onChange(of: self.matchViewModel.matchCompleted) { completed, _ in
+    .onChange(of: self.matchViewModel.matchCompleted) { _, completed in
       #if DEBUG
       print("DEBUG: MatchRootView.onChange matchCompleted=\(completed) state=\(self.lifecycle.state)")
       #endif
-      // Defensive fallback to guarantee return to idle after finalize
+      // Return to idle after the result and its handoff have been saved.
       if completed, self.lifecycle.state != .idle {
         self.lifecycle.resetToStart()
         self.matchViewModel.resetMatch()
@@ -277,21 +308,23 @@ struct MatchRootView: View {
       #if DEBUG
       print("DEBUG: Navigation path after: \(self.navigationPath)")
       #endif
-
     }
-    .onChange(of: self.matchViewModel.lastPersistenceError) { newValue, _ in
-      if newValue != nil { self.showPersistenceError = true }
+    .onChange(of: self.matchViewModel.lastPersistenceError) { _, newValue in
+      if newValue != nil {
+        self.showPersistenceError = true
+      }
     }
     .alert("Save Failed", isPresented: self.$showPersistenceError) {
       Button("OK") { self.matchViewModel.lastPersistenceError = nil }
     } message: {
-      Text(self.matchViewModel.lastPersistenceError ?? "An unknown error occurred while saving.")
+      Text("Your match is still open. Retry Save to keep the result.")
     }
   }
 }
 
-private extension MatchRootView {
-  func debugScenePhaseName(_ phase: ScenePhase) -> String {
+#if DEBUG
+extension MatchRootView {
+  fileprivate func debugScenePhaseName(_ phase: ScenePhase) -> String {
     switch phase {
     case .active:
       "active"
@@ -304,7 +337,7 @@ private extension MatchRootView {
     }
   }
 
-  func debugRuntimeStatusName(_ status: BackgroundRuntimeSessionController.Status) -> String {
+  fileprivate func debugRuntimeStatusName(_ status: BackgroundRuntimeSessionController.Status) -> String {
     switch status {
     case .idle:
       "idle"
@@ -314,8 +347,8 @@ private extension MatchRootView {
       "authorizing"
     case .starting:
       "starting"
-    case let .running(startedAt):
-      "running(startedAt:\(startedAt.timeIntervalSince1970))"
+    case .running:
+      "running"
     case .stopping:
       "stopping"
     case .failed:
@@ -323,6 +356,7 @@ private extension MatchRootView {
     }
   }
 }
+#endif
 
 // MARK: - Preview
 
@@ -350,7 +384,6 @@ private extension MatchRootView {
 #endif
 
 extension MatchRootView {
-  @ViewBuilder
   private var heroSection: some View {
     Section {
       Button {
@@ -365,7 +398,6 @@ extension MatchRootView {
     }
   }
 
-  @ViewBuilder
   private var quickActionsSection: some View {
     Section {
       NavigationLink {
@@ -431,7 +463,7 @@ extension MatchRootView {
 
     case .savedMatches:
       SavedMatchesListView(matches: self.matchViewModel.savedMatches) { match in
-        self.matchViewModel.selectMatch(match)
+        guard self.matchViewModel.selectMatch(match) else { return }
         DispatchQueue.main.async {
           self.lifecycle.goToKickoffFirst()
         }

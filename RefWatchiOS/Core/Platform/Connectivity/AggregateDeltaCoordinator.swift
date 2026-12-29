@@ -23,6 +23,7 @@ final class AggregateDeltaCoordinator: AggregateDeltaHandling {
   private let scheduleRepository: AggregateScheduleApplying
   private let ackStore: AggregateDeltaAckStoring
   private let snapshotRefreshHandler: () -> Void
+  private let diagnosticsNotifications: NotificationCenter
   private let decoder = AggregateSyncCoding.makeDecoder()
   private let log = Logger(subsystem: "RefWatchiOS", category: "aggregateDelta")
 
@@ -32,7 +33,8 @@ final class AggregateDeltaCoordinator: AggregateDeltaHandling {
     venueRepository: AggregateVenueApplying,
     scheduleRepository: AggregateScheduleApplying,
     ackStore: AggregateDeltaAckStoring,
-    snapshotRefreshHandler: @escaping () -> Void)
+    snapshotRefreshHandler: @escaping () -> Void,
+    diagnosticsNotifications: NotificationCenter = .default)
   {
     self.teamRepository = teamRepository
     self.competitionRepository = competitionRepository
@@ -40,6 +42,7 @@ final class AggregateDeltaCoordinator: AggregateDeltaHandling {
     self.scheduleRepository = scheduleRepository
     self.ackStore = ackStore
     self.snapshotRefreshHandler = snapshotRefreshHandler
+    self.diagnosticsNotifications = diagnosticsNotifications
   }
 
   func processDelta(_ envelope: AggregateDeltaEnvelope) async throws {
@@ -60,19 +63,14 @@ final class AggregateDeltaCoordinator: AggregateDeltaHandling {
         self.snapshotRefreshHandler()
       }
     } catch {
-      self.log.error(
-        """
-        Failed to process aggregate delta \
-        id=\(envelope.id.uuidString, privacy: .public) \
-        entity=\(envelope.entity.rawValue, privacy: .public) \
-        action=\(envelope.action.rawValue, privacy: .public) \
-        error=\(error.localizedDescription, privacy: .public)
-        """)
-      NotificationCenter.default.post(
+      let entity = envelope.entity.rawValue
+      let action = envelope.action.rawValue
+      self.log.error("Watch update failed for \(entity, privacy: .public) (\(action, privacy: .public))")
+      self.diagnosticsNotifications.post(
         name: .syncNonrecoverableError,
         object: nil,
         userInfo: [
-          "error": error.localizedDescription,
+          "error": "A change from your watch couldn’t be saved. RefWatch will try again.",
           "context": "ios.aggregate.delta.apply",
           "entity": envelope.entity.rawValue,
           "action": envelope.action.rawValue,

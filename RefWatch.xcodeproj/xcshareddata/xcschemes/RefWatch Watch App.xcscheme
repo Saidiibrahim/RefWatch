@@ -84,7 +84,6 @@
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "964A4D702D32234A00D08376"
             BuildableName = "RefWatch Watch App.app"
-            BlueprintName = "RefWatch Watch App"
             ReferencedContainer = "container:RefWatch.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
@@ -101,7 +100,6 @@
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "964A4D702D32234A00D08376"
             BuildableName = "RefWatch Watch App.app"
-            BlueprintName = "RefWatch Watch App"
             ReferencedContainer = "container:RefWatch.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>

@@ -39,17 +39,34 @@ final class WatchAggregateDeltaOutboxStoreTests: XCTestCase {
       allowsSave: true,
       cloudKitDatabase: .none
     )
+    let ownerID = UUID()
 
     do {
       let container = try ModelContainer(for: schema, configurations: [configuration])
       let store = WatchAggregateDeltaOutboxStore(container: container)
-      try store.enqueue(makeEnvelope(), enqueuedAt: Date(timeIntervalSince1970: 123))
+      var envelope = makeEnvelope()
+      envelope.ownerID = ownerID
+      try store.enqueue(envelope, enqueuedAt: Date(timeIntervalSince1970: 123))
     }
 
     let reloadContainer = try ModelContainer(for: schema, configurations: [configuration])
     let reloadedStore = WatchAggregateDeltaOutboxStore(container: reloadContainer)
     let pending = try reloadedStore.pendingDeltas()
     XCTAssertEqual(pending.count, 1)
+    XCTAssertEqual(pending.first?.ownerID, ownerID)
+  }
+
+  func testEnqueue_whenOwnerChanges_doesNotRebindExistingDelta() throws {
+    let container = try WatchAggregateContainerFactory.makeContainer(inMemory: true)
+    let store = WatchAggregateDeltaOutboxStore(container: container)
+    let id = UUID()
+    let legacy = makeEnvelope(id: id)
+    try store.enqueue(legacy)
+
+    var claimed = legacy
+    claimed.ownerID = UUID()
+    XCTAssertThrowsError(try store.enqueue(claimed))
+    XCTAssertNil(try store.pendingDeltas().first?.ownerID)
   }
 
   private func makeEnvelope(id: UUID = UUID()) -> AggregateDeltaEnvelope {

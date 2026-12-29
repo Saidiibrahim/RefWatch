@@ -1,0 +1,8 @@
+# Use staging credentials only in an isolated, approved staging environment.
+# The local integration suites need no .dev.vars or external accounts.
+WORKOS_CLIENT_ID=
+WORKOS_ISSUER=
+WORKOS_WEBHOOK_SECRET=
+OPENAI_API_KEY=
+WRITE_MODE=disabled
+WORKOS_EVENTS_MODE=disabled

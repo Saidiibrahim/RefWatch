@@ -11,18 +11,15 @@ import WatchKit
 
 struct FullTimeView: View {
   let matchViewModel: MatchViewModel
-  let lifecycle: MatchLifecycleCoordinator
   @State private var showingEndMatchConfirmation = false
   @Environment(\.theme) private var theme
   @Environment(\.watchLayoutScale) private var layout
 
   init(
     matchViewModel: MatchViewModel,
-    lifecycle: MatchLifecycleCoordinator,
     initiallyShowingEndMatchConfirmation: Bool = false)
   {
     self.matchViewModel = matchViewModel
-    self.lifecycle = lifecycle
     self._showingEndMatchConfirmation = State(initialValue: initiallyShowingEndMatchConfirmation)
   }
 
@@ -46,9 +43,6 @@ struct FullTimeView: View {
       }
     }
     .animation(.easeInOut(duration: 0.2), value: self.showingEndMatchConfirmation)
-    .onChange(of: self.matchViewModel.matchCompleted) { completed, _ in
-      self.handleMatchCompletedChange(completed)
-    }
     .onAppear {
       self.logAppear()
     }
@@ -133,8 +127,12 @@ extension FullTimeView {
 
   private var completeMatchButton: some View {
     Button {
-      withAnimation {
-        self.showingEndMatchConfirmation = true
+      if self.matchViewModel.isFinalSavePending {
+        self.matchViewModel.finalizeMatch()
+      } else {
+        withAnimation {
+          self.showingEndMatchConfirmation = true
+        }
       }
     } label: {
       HStack(spacing: self.layout.dimension(self.theme.spacing.xs, minimum: 4, maximum: 8)) {
@@ -142,7 +140,7 @@ extension FullTimeView {
           .font(.system(size: self.layout.dimension(16, minimum: 14, maximum: 18), weight: .semibold))
           .foregroundStyle(self.theme.colors.textInverted)
 
-        Text("Complete Match")
+        Text(self.matchViewModel.isFinalSavePending ? "Retry Save" : "Complete Match")
           .font(self.theme.typography.cardHeadline)
           .foregroundStyle(self.theme.colors.textInverted)
           .lineLimit(1)
@@ -247,10 +245,6 @@ extension FullTimeView {
         self.showingEndMatchConfirmation = false
       }
       self.matchViewModel.finalizeMatch()
-      DispatchQueue.main.async {
-        self.lifecycle.resetToStart()
-        self.matchViewModel.resetMatch()
-      }
     }
   }
 
@@ -344,16 +338,6 @@ extension FullTimeView {
     Color(red: 0.22, green: 0.23, blue: 0.31)
   }
 
-  private func handleMatchCompletedChange(_ completed: Bool) {
-    #if DEBUG
-    print("DEBUG: FullTimeView.onChange matchCompleted=\(completed) state=\(self.lifecycle.state)")
-    #endif
-    if completed, self.lifecycle.state != .idle {
-      self.lifecycle.resetToStart()
-      self.matchViewModel.resetMatch()
-    }
-  }
-
   private func logAppear() {
     #if DEBUG
     print("DEBUG: FullTimeView appeared")
@@ -364,30 +348,26 @@ extension FullTimeView {
 #if DEBUG
 #Preview("Full Time – 41mm") {
   FullTimeView(
-    matchViewModel: MatchViewModel.previewFullTimePendingCompletion(),
-    lifecycle: MatchLifecycleCoordinator())
+    matchViewModel: MatchViewModel.previewFullTimePendingCompletion())
     .watchPreviewChrome(layout: WatchPreviewSupport.compactLayout)
 }
 
 #Preview("Full Time – Series 9 (45mm)") {
   FullTimeView(
-    matchViewModel: MatchViewModel.previewFullTimePendingCompletion(),
-    lifecycle: MatchLifecycleCoordinator())
+    matchViewModel: MatchViewModel.previewFullTimePendingCompletion())
     .watchPreviewChrome()
 }
 
 #Preview("Full Time – Confirmation Overlay") {
   FullTimeView(
     matchViewModel: MatchViewModel.previewFullTimePendingCompletion(),
-    lifecycle: MatchLifecycleCoordinator(),
     initiallyShowingEndMatchConfirmation: true)
     .watchPreviewChrome(layout: WatchPreviewSupport.compactLayout)
 }
 
 #Preview("Full Time – Ultra") {
   FullTimeView(
-    matchViewModel: MatchViewModel.previewFullTimePendingCompletion(),
-    lifecycle: MatchLifecycleCoordinator())
+    matchViewModel: MatchViewModel.previewFullTimePendingCompletion())
     .watchPreviewChrome(layout: WatchPreviewSupport.expandedLayout)
 }
 #endif

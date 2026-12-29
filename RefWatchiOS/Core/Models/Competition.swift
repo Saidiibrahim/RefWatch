@@ -19,7 +19,7 @@ struct Competition: Identifiable, Codable, Hashable, Sendable {
     /// Competition level/tier (e.g., "Professional", "Amateur", "Youth")
     var level: String?
 
-    /// Supabase user ID who owns this competition
+    /// RefWatch account ID for this competition
     var ownerId: String
 
     /// When the competition was created

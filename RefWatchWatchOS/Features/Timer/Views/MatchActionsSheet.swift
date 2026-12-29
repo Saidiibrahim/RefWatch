@@ -89,10 +89,6 @@ struct MatchActionsSheet: View {
       Button("Yes") {
         if self.matchViewModel.isFullTime {
           self.matchViewModel.finalizeMatch()
-          DispatchQueue.main.async {
-            self.lifecycle?.resetToStart()
-            self.matchViewModel.resetMatch()
-          }
           self.dismiss()
           return
         }
@@ -102,16 +98,7 @@ struct MatchActionsSheet: View {
       }
       Button("No", role: .cancel) {}
     } message: {
-      let shouldEndMatch = if self.matchViewModel.isFullTime {
-        true
-      } else if self.matchViewModel.currentMatch != nil,
-                self.matchViewModel.currentPeriod == 2,
-                (self.matchViewModel.currentMatch?.numberOfPeriods ?? 2) == 2
-      {
-        true
-      } else {
-        false
-      }
+      let shouldEndMatch = self.matchViewModel.isFullTime || self.matchViewModel.currentPeriodEndsMatch
       let prompt = shouldEndMatch
         ? "Are you sure you want to 'End Match'?"
         : "Are you sure you want to 'End Half'?"
@@ -214,6 +201,7 @@ extension MatchActionsSheet {
           showBackground: false)
         {
           self.matchViewModel.endHalfTimeManually()
+          self.lifecycle?.goToKickoffSecond()
           self.dismiss()
         }
         .frame(width: cellWidth)
@@ -291,6 +279,7 @@ extension MatchActionsSheet {
             width: cellWidth)
           {
             self.matchViewModel.endHalfTimeManually()
+            self.lifecycle?.goToKickoffSecond()
             self.dismiss()
           }
         } else {
@@ -371,15 +360,7 @@ extension MatchActionsSheet {
       return "Start Second Half"
     }
 
-    // Check if we're on the final period
-    guard let match = matchViewModel.currentMatch else {
-      return "End Half"
-    }
-
-    let isFinalPeriod = self.matchViewModel.currentPeriod >= match.numberOfPeriods &&
-      !match.hasExtraTime
-
-    if isFinalPeriod {
+    if self.matchViewModel.currentPeriodEndsMatch {
       return "End Match"
     }
 
@@ -398,20 +379,7 @@ extension MatchActionsSheet {
     guard self.matchViewModel.pendingPeriodBoundaryDecision == nil else {
       return false
     }
-    guard let match = matchViewModel.currentMatch else {
-      return false
-    }
-
-    // Only skip if on final period
-    let isFinalPeriod = self.matchViewModel.currentPeriod >= match.numberOfPeriods &&
-      !match.hasExtraTime
-
-    if !isFinalPeriod {
-      return false
-    }
-
-    // Check if period time is expired
-    return self.isPeriodTimeExpired
+    return self.matchViewModel.currentPeriodEndsMatch && self.isPeriodTimeExpired
   }
 
   /// Checks if period time remaining is expired (<= 0)
@@ -440,10 +408,6 @@ extension MatchActionsSheet {
   private func executeEndActionDirectly() {
     if self.matchViewModel.isFullTime {
       self.matchViewModel.finalizeMatch()
-      DispatchQueue.main.async {
-        self.lifecycle?.resetToStart()
-        self.matchViewModel.resetMatch()
-      }
       self.dismiss()
     } else {
       self.matchViewModel.endCurrentPeriod()
@@ -453,18 +417,16 @@ extension MatchActionsSheet {
 
   private var pendingBoundaryTitle: String? {
     guard let decision = self.matchViewModel.pendingPeriodBoundaryDecision else { return nil }
-    let hasExtraTime = self.matchViewModel.currentMatch?.hasExtraTime ?? false
-    let hasPenalties = self.matchViewModel.currentMatch?.hasPenalties ?? false
 
     switch decision {
     case .firstHalf:
       return "End 1st Half"
     case .secondHalf:
-      return hasExtraTime ? "End 2nd Half" : "End Match"
+      return self.matchViewModel.currentPeriodEndsMatch ? "End Match" : "End 2nd Half"
     case .extraTimeFirstHalf:
       return "End ET 1st Half"
     case .extraTimeSecondHalf:
-      return hasPenalties ? "End ET 2nd Half" : "End Match"
+      return self.matchViewModel.currentPeriodEndsMatch ? "End Match" : "End ET 2nd Half"
     }
   }
 }

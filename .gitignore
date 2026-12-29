@@ -70,6 +70,8 @@ fastlane/test_output
 # Local secrets and configuration (iOS)
 RefWatchiOS/Config/Secrets.xcconfig
 RefWatchiOS/Config/Config.xcconfig
+RefWatchiOS/Config/Config.xcconfig.tmp.*
+RefWatchiOS/Config/WorkOS.Staging.local.xcconfig
 
 # Google Sign-In configuration (optional, contains credentials)
 **/GoogleService-Info.plist
@@ -96,16 +98,25 @@ DerivedData/
 # Internal development artifacts (not for public release)
 .agent
 .cursor/
+.codex/
 .claude/
 .codesnapshot.json
 .todo
 .cursorrules
 .venv/
 pyproject.toml
-.env.local
 
 # VS Code
 .vscode/
 
 ## Codex
 .codex/config.toml
+
+
+# Access-controlled backend cutover exports and identity maps
+.cutover/
+api/.cutover/
+
+.projects/
+.env
+.env.local

@@ -15,22 +15,17 @@ import SwiftData
 /// SwiftData implementation for venue library persistence
 @MainActor
 final class SwiftDataVenueLibraryStore: VenueLibraryStoring {
-  private let container: ModelContainer
-  private let auth: SupabaseAuthStateProviding
-  private let log = AppLog.supabase
+  let context: ModelContext
+  private let auth: AuthStateProviding
+  private let log = AppLog.library
   private let changesSubject = PassthroughSubject<[VenueRecord], Never>()
-
-  /// Computed property to access the main context
-  var context: ModelContext {
-    self.container.mainContext
-  }
 
   var changesPublisher: AnyPublisher<[VenueRecord], Never> {
     self.changesSubject.eraseToAnyPublisher()
   }
 
-  init(container: ModelContainer, auth: SupabaseAuthStateProviding) {
-    self.container = container
+  init(container: ModelContainer, auth: AuthStateProviding) {
+    self.context = ModelContext(container)
     self.auth = auth
   }
 
@@ -77,7 +72,6 @@ final class SwiftDataVenueLibraryStore: VenueLibraryStoring {
     self.context.insert(record)
     try self.context.save()
 
-    self.log.info("Created venue: \(name, privacy: .public)")
     self.notifyChanges()
 
     return record
@@ -93,7 +87,6 @@ final class SwiftDataVenueLibraryStore: VenueLibraryStoring {
 
     try self.context.save()
 
-    self.log.info("Updated venue: \(venue.name, privacy: .public)")
     self.notifyChanges()
   }
 
@@ -105,7 +98,6 @@ final class SwiftDataVenueLibraryStore: VenueLibraryStoring {
     self.context.delete(venue)
     try self.context.save()
 
-    self.log.info("Deleted venue: \(venue.name, privacy: .public)")
     self.notifyChanges()
   }
 
@@ -120,18 +112,18 @@ final class SwiftDataVenueLibraryStore: VenueLibraryStoring {
   }
 
   func refreshFromRemote() async throws {
-    // SwiftData store relies on Supabase repository for remote pulls.
+    // The sync repository pulls remote changes.
   }
 
   // MARK: - Internal Helpers
 
   /// Notify observers that venues changed
-  private func notifyChanges() {
+  func notifyChanges() {
     do {
       let all = try loadAll()
       self.changesSubject.send(all)
     } catch {
-      self.log.error("Failed to load venues for change notification: \(error.localizedDescription, privacy: .public)")
+      self.log.error("Failed to load venues for change notification")
     }
   }
 

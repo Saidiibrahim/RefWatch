@@ -12,7 +12,7 @@ import SwiftUI
 
 struct MatchesTabView: View {
   @EnvironmentObject private var router: AppRouter
-  @EnvironmentObject private var authController: SupabaseAuthController
+  @EnvironmentObject private var authController: WorkOSAuthController
   @Environment(\.journalStore) private var journalStore
   let matchViewModel: MatchViewModel
   let historyStore: MatchHistoryStoring
@@ -38,7 +38,7 @@ struct MatchesTabView: View {
           self.signedInContent
         } else {
           SignedOutFeaturePlaceholder(
-            description: "Sign in with your Supabase account to start matches, " +
+            description: "Sign in with your RefWatch account to start matches, " +
               "review history, and manage schedules on iPhone.")
         }
       }
@@ -95,6 +95,10 @@ struct MatchesTabView: View {
           self.path = []
           self.showingAddUpcoming = false
           return
+        }
+        if self.path.isEmpty, self.matchViewModel.currentMatch == nil,
+           self.matchViewModel.restorePersistedActiveMatchSessionIfAvailable(), self.matchViewModel.hasMatchToResume {
+          self.path = [.timer]
         }
         // Trigger manual sync when view appears to ensure remote matches are loaded
         if let syncController = matchSyncController {
@@ -189,87 +193,44 @@ struct MatchesTabView: View {
 
   @ViewBuilder
   private var signedInContent: some View {
+    let active = self.matchViewModel.hasMatchToResume ? self.matchViewModel.currentMatch : nil
+    let today = self.today.filter { $0.id != active?.scheduledMatchId }
+    let upcoming = self.upcoming.filter { $0.id != active?.scheduledMatchId }
     List {
       Section {
-        NavigationLink(value: Route.setup) {
-          Label("Start Match", systemImage: "play.circle.fill")
-            .font(.headline)
-        }
-      }
-
-      if self.matchViewModel.isMatchInProgress, let m = matchViewModel.currentMatch {
-        Section("Live") {
+        if let active {
           NavigationLink(value: Route.timer) {
             VStack(alignment: .leading, spacing: 4) {
-              Text("\(m.homeTeam) vs \(m.awayTeam)")
-                .font(.headline)
-              Text("In progress")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+              Label("Resume Match", systemImage: "play.circle.fill").font(.headline)
+              Text("\(active.homeTeam) vs \(active.awayTeam)").font(.subheadline).foregroundStyle(.secondary)
             }
+          }
+          .accessibilityIdentifier("resumeActiveMatch")
+        } else {
+          NavigationLink(value: Route.setup) {
+            Label("Start Match", systemImage: "play.circle.fill")
+              .font(.headline)
           }
         }
       }
 
-      if !self.today.isEmpty {
+      if !today.isEmpty {
         Section("Today") {
-          ForEach(self.today) { item in
-            NavigationLink(value: Route.scheduleSetup(item)) {
-              VStack(alignment: .leading, spacing: 4) {
-                Text("\(item.homeTeam) vs \(item.awayTeam)").font(.headline)
-                Text(Self.formatTime(item.kickoff)).font(.subheadline).foregroundStyle(.secondary)
-              }
-            }
-            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-              if item.status == .scheduled {
-                Button {
-                  self.editingSchedule = item
-                } label: {
-                  Label("Edit", systemImage: "pencil")
-                }
-                .tint(.blue)
-              }
-              Button(role: .destructive) {
-                deleteScheduledMatch(id: item.id)
-              } label: {
-                Label("Delete", systemImage: "trash")
-              }
-              .tint(.red)
-            }
+          ForEach(today) { item in
+            scheduleRow(item, time: Self.formatTime(item.kickoff))
           }
         }
       }
 
       Section("Upcoming") {
-        if self.upcoming.isEmpty {
+        if upcoming.isEmpty {
           ContentUnavailableView(
             "No Upcoming Matches",
             systemImage: "calendar",
             description: Text("Add or sync scheduled matches."))
         } else {
-          ForEach(self.upcoming) { item in
-            NavigationLink(value: Route.scheduleSetup(item)) {
-              VStack(alignment: .leading, spacing: 4) {
-                Text("\(item.homeTeam) vs \(item.awayTeam)").font(.headline)
-                Text(Self.formatRelative(item.kickoff)).font(.subheadline).foregroundStyle(.secondary)
-              }
-            }
-            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-              if item.status == .scheduled {
-                Button {
-                  self.editingSchedule = item
-                } label: {
-                  Label("Edit", systemImage: "pencil")
-                }
-                .tint(.blue)
-              }
-              Button(role: .destructive) {
-                deleteScheduledMatch(id: item.id)
-              } label: {
-                Label("Delete", systemImage: "trash")
-              }
-              .tint(.red)
-            }
+          ForEach(upcoming) { item in
+            scheduleRow(item, time: Self.formatRelative(item.kickoff))
           }
         }
       }
@@ -372,12 +333,31 @@ extension MatchesTabView {
     self.upcoming = result.upcoming
   }
 
+  private func scheduleRow(_ item: ScheduledMatch, time: String) -> some View {
+    NavigationLink(value: Route.scheduleSetup(item)) {
+      VStack(alignment: .leading, spacing: 4) {
+        Text("\(item.homeTeam) vs \(item.awayTeam)").font(.headline)
+        Text(time).font(.subheadline).foregroundStyle(.secondary)
+      }
+    }
+    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+      if item.status == .scheduled {
+        Button { self.editingSchedule = item } label: { Label("Edit", systemImage: "pencil") }
+          .tint(.blue)
+      }
+      Button(role: .destructive) { deleteScheduledMatch(id: item.id) } label: {
+        Label("Delete", systemImage: "trash")
+      }
+    }
+  }
+
   private func deleteScheduledMatch(id: UUID) {
+    guard !matchViewModel.hasMatchToResume || matchViewModel.currentMatch?.scheduledMatchId != id else { return }
     do {
       try self.scheduleStore.delete(id: id)
-      AppLog.schedule.info("Deleted scheduled match: \(id.uuidString, privacy: .public)")
+      AppLog.schedule.info("Deleted a scheduled match")
     } catch {
-      AppLog.schedule.error("Failed to delete scheduled match: \(error.localizedDescription, privacy: .public)")
+      AppLog.schedule.error("Failed to delete scheduled match")
       self.deleteError = error.localizedDescription
     }
   }
@@ -389,7 +369,6 @@ extension MatchesTabView {
     now: Date = Date(),
     calendar: Calendar = .current) -> (today: [ScheduledMatch], upcoming: [ScheduledMatch])
   {
-    let startOfTomorrow = calendar.startOfDay(for: now).addingTimeInterval(24 * 60 * 60)
     let activeMatches = matches.filter { match in
       match.status != .completed && match.status != .canceled
     }
@@ -399,7 +378,7 @@ extension MatchesTabView {
       .sorted { $0.kickoff < $1.kickoff }
 
     let upcomingMatches = activeMatches
-      .filter { $0.kickoff > startOfTomorrow }
+      .filter { calendar.compare($0.kickoff, to: now, toGranularity: .day) == .orderedDescending }
       .sorted { $0.kickoff < $1.kickoff }
 
     return (todayMatches, upcomingMatches)

@@ -4,7 +4,7 @@ import HealthKit
 @preconcurrency import RefWorkoutCore
 
 @MainActor
-final class HealthKitWorkoutTracker: NSObject {
+final class HealthKitWorkoutTracker: NSObject, WorkoutSessionTracking {
   private let healthStore: HKHealthStore
   private var activeSessions: [UUID: ManagedSession] = [:]
   private var sessionLookup: [ObjectIdentifier: UUID] = [:]
@@ -294,8 +294,6 @@ final class HealthKitWorkoutTracker: NSObject {
     return self.activeSessions[modelId]
   }
 }
-
-extension HealthKitWorkoutTracker: @MainActor WorkoutSessionTracking {}
 
 extension HealthKitWorkoutTracker: HKWorkoutSessionDelegate {
   nonisolated func workoutSession(

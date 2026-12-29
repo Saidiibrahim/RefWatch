@@ -67,7 +67,8 @@ public final class TimerManager: @unchecked Sendable { // @Observable in app; ob
             self.periodStartTime = try container.decodeIfPresent(Date.self, forKey: .periodStartTime)
             self.halfTimeStartTime = try container.decodeIfPresent(Date.self, forKey: .halfTimeStartTime)
             self.stoppageStartTime = try container.decodeIfPresent(Date.self, forKey: .stoppageStartTime)
-            self.stoppageAccumulated = try container.decodeIfPresent(TimeInterval.self, forKey: .stoppageAccumulated) ?? 0
+            self.stoppageAccumulated = try container.decodeIfPresent(
+                TimeInterval.self, forKey: .stoppageAccumulated) ?? 0
             self.isInStoppage = try container.decodeIfPresent(Bool.self, forKey: .isInStoppage) ?? false
             self.didRequestHalftimeDurationCue =
                 try container.decodeIfPresent(Bool.self, forKey: .didRequestHalftimeDurationCue) ?? false
@@ -80,6 +81,8 @@ public final class TimerManager: @unchecked Sendable { // @Observable in app; ob
     private var halftimeTimer: Timer?
     private var boundaryOverrunTimer: Timer?
 
+    var hasStandaloneStoppageTimer: Bool { self.stoppageTimer != nil }
+
     private var periodStartTime: Date?
     private var halfTimeStartTime: Date?
     private var stoppageStartTime: Date?
@@ -87,6 +90,10 @@ public final class TimerManager: @unchecked Sendable { // @Observable in app; ob
     private var stoppageAccumulated: TimeInterval = 0
     private var lastSnapshot: Snapshot = .zero()
     private var didRequestHalftimeDurationCue: Bool = false
+    private var callbackGeneration: UInt64 = 0
+    // Expiry belongs to the period, regardless of pause/resume display updates.
+    private var periodGeneration: UInt64 = 0
+    private let now: () -> Date
     private let lifecycleHaptics: MatchLifecycleHapticsProviding
 
     // Persist current context so pause/resume can compute correctly
@@ -99,6 +106,12 @@ public final class TimerManager: @unchecked Sendable { // @Observable in app; ob
 
     public init(lifecycleHaptics: MatchLifecycleHapticsProviding = NoopMatchLifecycleHaptics()) {
         self.lifecycleHaptics = lifecycleHaptics
+        self.now = Date.init
+    }
+
+    init(now: @escaping () -> Date) {
+        self.lifecycleHaptics = NoopMatchLifecycleHaptics()
+        self.now = now
     }
 
     // MARK: - Public API
@@ -116,6 +129,7 @@ public final class TimerManager: @unchecked Sendable { // @Observable in app; ob
         onTick: @escaping (Snapshot) -> Void,
         onPeriodEnd: @escaping () -> Void
     ) {
+        self.invalidatePeriodCallbacks()
         // Save context
         self.activeMatch = match
         self.activePeriod = currentPeriod
@@ -125,25 +139,26 @@ public final class TimerManager: @unchecked Sendable { // @Observable in app; ob
         // Reset and start
         stopBoundaryOverrunTimer()
         stopPeriodTimer()
-        periodStartTime = Date()
+        periodStartTime = self.now()
         startPeriodTimer()
     }
 
     /// Pauses period timer and starts stoppage updates.
     public func pause(onTick: @escaping (Snapshot) -> Void) {
+        self.callbackGeneration &+= 1
         self.onTick = onTick
 
         stopBoundaryOverrunTimer()
         stopPeriodTimer()
         if stoppageStartTime == nil {
-            stoppageStartTime = Date()
+            stoppageStartTime = self.now()
         }
         // Mark stoppage active and start displaying it
         lastSnapshot.isInStoppage = true
         // While paused, keep the elapsed match clock updating. Compute an
         // immediate matchTime snapshot so UI reflects a coherent state.
         if let match = activeMatch, let start = periodStartTime {
-            let now = Date()
+            let now = self.now()
             let periodElapsed = now.timeIntervalSince(start)
             // Sum durations of all prior periods
             var priorDurations: TimeInterval = 0
@@ -157,17 +172,18 @@ public final class TimerManager: @unchecked Sendable { // @Observable in app; ob
         }
         startStoppageTimer()
         // Emit immediate tick with latest state
-        DispatchQueue.main.async { onTick(self.lastSnapshot) }
+        self.enqueueSnapshot()
     }
 
     /// Resumes period timer and accumulates stoppage.
     public func resume(onTick: @escaping (Snapshot) -> Void) {
+        self.callbackGeneration &+= 1
         self.onTick = onTick
 
         stopBoundaryOverrunTimer()
         // Accumulate stoppage and stop its timer
         if let start = stoppageStartTime {
-            stoppageAccumulated += Date().timeIntervalSince(start)
+            stoppageAccumulated += self.now().timeIntervalSince(start)
         }
         stoppageStartTime = nil
         stopStoppageTimer()
@@ -175,7 +191,7 @@ public final class TimerManager: @unchecked Sendable { // @Observable in app; ob
         // Update snapshot to reflect final stoppage so far
         lastSnapshot.isInStoppage = false
         lastSnapshot.formattedStoppageTime = formatMMSS(stoppageAccumulated)
-        DispatchQueue.main.async { onTick(self.lastSnapshot) }
+        self.enqueueSnapshot()
 
         // Resume the period ticking (do not change periodStartTime)
         startPeriodTimer()
@@ -185,19 +201,21 @@ public final class TimerManager: @unchecked Sendable { // @Observable in app; ob
     /// This keeps match and stoppage clocks updating without treating the match
     /// as generically paused.
     public func enterPeriodBoundaryOverrun(onTick: @escaping (Snapshot) -> Void) {
+        self.invalidatePeriodCallbacks()
         self.onTick = onTick
         self.onPeriodEnd = nil
 
         stopPeriodTimer()
+        stopStoppageTimer()
         stopBoundaryOverrunTimer()
 
         if stoppageStartTime == nil {
-            stoppageStartTime = Date()
+            stoppageStartTime = self.now()
         }
 
         lastSnapshot.isInStoppage = true
         if let match = activeMatch, let start = periodStartTime {
-            let now = Date()
+            let now = self.now()
             let periodElapsed = now.timeIntervalSince(start)
             var priorDurations: TimeInterval = 0
             if activePeriod > 1 {
@@ -214,31 +232,37 @@ public final class TimerManager: @unchecked Sendable { // @Observable in app; ob
     }
 
     // MARK: - Stoppage While Running
-    /// Begins stoppage display/accumulation while keeping the period timer running.
-    /// Does not alter `periodStartTime` or stop the period timer.
-    public func beginStoppageWhileRunning(onTick: @escaping (Snapshot) -> Void) {
-        self.onTick = onTick
-        if stoppageStartTime == nil { stoppageStartTime = Date() }
+    /// Publishes the transition immediately and preserves the existing clock subscriber.
+    public func beginStoppageWhileRunning(onTick: (Snapshot) -> Void) {
+        let now = self.now()
+        if stoppageStartTime == nil { stoppageStartTime = now }
         lastSnapshot.isInStoppage = true
-        startStoppageTimer()
-        DispatchQueue.main.async { onTick(self.lastSnapshot) }
+        if periodTimer != nil {
+            lastSnapshot = snapshot(at: now, isInStoppage: true)
+        } else if boundaryOverrunTimer == nil {
+            startStoppageTimer()
+        }
+        onTick(lastSnapshot)
     }
 
-    /// Ends stoppage display/accumulation while keeping the period timer running.
-    public func endStoppageWhileRunning(onTick: @escaping (Snapshot) -> Void) {
-        self.onTick = onTick
+    public func endStoppageWhileRunning(onTick: (Snapshot) -> Void) {
+        let now = self.now()
         if let start = stoppageStartTime {
-            stoppageAccumulated += Date().timeIntervalSince(start)
+            stoppageAccumulated += now.timeIntervalSince(start)
         }
         stoppageStartTime = nil
         stopStoppageTimer()
         lastSnapshot.isInStoppage = false
         lastSnapshot.formattedStoppageTime = formatMMSS(stoppageAccumulated)
-        DispatchQueue.main.async { onTick(self.lastSnapshot) }
+        if periodTimer != nil {
+            lastSnapshot = snapshot(at: now, isInStoppage: false)
+        }
+        onTick(lastSnapshot)
     }
 
     /// Clears stoppage for a fresh period and resets stoppage display.
     public func resetForNewPeriod() {
+        self.invalidatePeriodCallbacks()
         stoppageAccumulated = 0
         stoppageStartTime = nil
         lastSnapshot.formattedStoppageTime = "00:00"
@@ -249,18 +273,17 @@ public final class TimerManager: @unchecked Sendable { // @Observable in app; ob
 
     /// Starts half-time elapsed updates (counts up). Fires haptic when configured length reached.
     public func startHalfTime(match: Match, onTick: @escaping (String) -> Void) {
+        self.invalidatePeriodCallbacks()
         stopBoundaryOverrunTimer()
         stopHalftimeTimer()
-        self.halfTimeStartTime = Date()
+        self.halfTimeStartTime = self.now()
         self.didRequestHalftimeDurationCue = false
 
         halftimeTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             guard let self = self, let start = self.halfTimeStartTime else { return }
-            let elapsed = Date().timeIntervalSince(start)
+            let elapsed = self.now().timeIntervalSince(start)
             let label = self.formatMMSS(elapsed)
-            DispatchQueue.main.async {
-                onTick(label)
-            }
+            self.enqueueCallback { _ in onTick(label) }
             self.requestHalftimeDurationCueIfNeeded(elapsed: elapsed, threshold: match.halfTimeLength)
         }
         if let t = halftimeTimer { RunLoop.current.add(t, forMode: .common) }
@@ -274,6 +297,7 @@ public final class TimerManager: @unchecked Sendable { // @Observable in app; ob
         onTick: @escaping (Snapshot) -> Void,
         onPeriodEnd: @escaping () -> Void
     ) {
+        self.invalidatePeriodCallbacks()
         self.activeMatch = match
         self.activePeriod = currentPeriod
         self.onTick = onTick
@@ -284,22 +308,19 @@ public final class TimerManager: @unchecked Sendable { // @Observable in app; ob
         stopHalftimeTimer()
         stopBoundaryOverrunTimer()
 
-        self.periodStartTime = persistenceState.periodStartTime ?? Date()
+        self.periodStartTime = persistenceState.periodStartTime ?? self.now()
         self.halfTimeStartTime = persistenceState.halfTimeStartTime
         self.stoppageStartTime = persistenceState.stoppageStartTime
         self.stoppageAccumulated = persistenceState.stoppageAccumulated
-        self.lastSnapshot = self.snapshot(at: Date(), isInStoppage: persistenceState.isInStoppage)
+        self.lastSnapshot = self.snapshot(at: self.now(), isInStoppage: persistenceState.isInStoppage)
 
         if isPaused == false {
             startPeriodTimer()
-        }
-        if persistenceState.isInStoppage {
+        } else if persistenceState.isInStoppage {
             startStoppageTimer()
         }
 
-        DispatchQueue.main.async {
-            onTick(self.lastSnapshot)
-        }
+        self.enqueueSnapshot()
     }
 
     public func restorePeriodBoundaryOverrun(
@@ -308,6 +329,7 @@ public final class TimerManager: @unchecked Sendable { // @Observable in app; ob
         persistenceState: PersistenceState,
         onTick: @escaping (Snapshot) -> Void
     ) {
+        self.invalidatePeriodCallbacks()
         self.activeMatch = match
         self.activePeriod = currentPeriod
         self.onTick = onTick
@@ -318,11 +340,11 @@ public final class TimerManager: @unchecked Sendable { // @Observable in app; ob
         stopBoundaryOverrunTimer()
         stopHalftimeTimer()
 
-        self.periodStartTime = persistenceState.periodStartTime ?? Date()
+        self.periodStartTime = persistenceState.periodStartTime ?? self.now()
         self.halfTimeStartTime = persistenceState.halfTimeStartTime
-        self.stoppageStartTime = persistenceState.stoppageStartTime ?? Date()
+        self.stoppageStartTime = persistenceState.stoppageStartTime ?? self.now()
         self.stoppageAccumulated = persistenceState.stoppageAccumulated
-        self.lastSnapshot = self.snapshot(at: Date(), isInStoppage: true)
+        self.lastSnapshot = self.snapshot(at: self.now(), isInStoppage: true)
 
         startBoundaryOverrunTimer()
         onTick(self.lastSnapshot)
@@ -333,23 +355,21 @@ public final class TimerManager: @unchecked Sendable { // @Observable in app; ob
         persistenceState: PersistenceState,
         onTick: @escaping (String) -> Void
     ) {
+        self.invalidatePeriodCallbacks()
         stopHalftimeTimer()
-        self.halfTimeStartTime = persistenceState.halfTimeStartTime ?? Date()
+        self.halfTimeStartTime = persistenceState.halfTimeStartTime ?? self.now()
         self.didRequestHalftimeDurationCue = persistenceState.didRequestHalftimeDurationCue
 
-        let elapsed = Date().timeIntervalSince(self.halfTimeStartTime ?? Date())
-        DispatchQueue.main.async {
-            onTick(self.formatMMSS(elapsed))
-        }
+        let elapsed = self.now().timeIntervalSince(self.halfTimeStartTime ?? self.now())
+        let label = self.formatMMSS(elapsed)
+        self.enqueueCallback { _ in onTick(label) }
         self.requestHalftimeDurationCueIfNeeded(elapsed: elapsed, threshold: match.halfTimeLength)
 
         halftimeTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             guard let self, let start = self.halfTimeStartTime else { return }
-            let currentElapsed = Date().timeIntervalSince(start)
+            let currentElapsed = self.now().timeIntervalSince(start)
             let label = self.formatMMSS(currentElapsed)
-            DispatchQueue.main.async {
-                onTick(label)
-            }
+            self.enqueueCallback { _ in onTick(label) }
             self.requestHalftimeDurationCueIfNeeded(elapsed: currentElapsed, threshold: match.halfTimeLength)
         }
         if let t = halftimeTimer { RunLoop.current.add(t, forMode: .common) }
@@ -367,6 +387,7 @@ public final class TimerManager: @unchecked Sendable { // @Observable in app; ob
 
     /// Stops half-time updates.
     public func stopHalfTime() {
+        self.callbackGeneration &+= 1
         stopHalftimeTimer()
         halfTimeStartTime = nil
         didRequestHalftimeDurationCue = false
@@ -375,6 +396,7 @@ public final class TimerManager: @unchecked Sendable { // @Observable in app; ob
 
     /// Stops all timers and clears callbacks. Safe to call multiple times.
     public func stopAll() {
+        self.invalidatePeriodCallbacks()
         stopPeriodTimer()
         stopStoppageTimer()
         stopHalftimeTimer()
@@ -392,32 +414,53 @@ public final class TimerManager: @unchecked Sendable { // @Observable in app; ob
 
     // MARK: - Private Helpers
 
+    private func invalidatePeriodCallbacks() {
+        self.callbackGeneration &+= 1
+        self.periodGeneration &+= 1
+    }
+
+    private func enqueueSnapshot() {
+        self.enqueueCallback { manager in manager.onTick?(manager.lastSnapshot) }
+    }
+
+    private func enqueueCallback(_ callback: @escaping (TimerManager) -> Void) {
+        let generation = self.callbackGeneration
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.callbackGeneration == generation else { return }
+            callback(self)
+        }
+    }
+
+
     private func startPeriodTimer() {
         // Prevent multiple period timers; maintain exactly one active per period
-        guard periodTimer == nil else { return }
+        guard periodTimer == nil, onPeriodEnd != nil else { return }
         periodTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             self?.handlePeriodTick()
         }
         if let t = periodTimer { RunLoop.current.add(t, forMode: .common) }
     }
 
-    private func handlePeriodTick() {
-        guard self.activeMatch != nil, self.periodStartTime != nil else { return }
+    func handlePeriodTick() {
+        guard self.periodTimer != nil, self.activeMatch != nil, self.periodStartTime != nil else { return }
 
-        let snapshot = self.snapshot(at: Date(), isInStoppage: self.lastSnapshot.isInStoppage)
+        let snapshot = self.snapshot(at: self.now(), isInStoppage: self.lastSnapshot.isInStoppage)
         self.lastSnapshot = snapshot
-        if let onTick = onTick {
-            DispatchQueue.main.async { onTick(snapshot) }
-        }
+        self.enqueueSnapshot()
 
         // End of period
         if let match = self.activeMatch,
            let start = self.periodStartTime,
-           Date().timeIntervalSince(start) >= self.perPeriodDurationSeconds(for: match, currentPeriod: self.activePeriod)
+           self.now().timeIntervalSince(start) >= self.perPeriodDurationSeconds(
+               for: match, currentPeriod: self.activePeriod)
         {
             stopPeriodTimer()
-            if let onPeriodEnd = onPeriodEnd {
-                DispatchQueue.main.async { onPeriodEnd() }
+            guard let onPeriodEnd = self.onPeriodEnd else { return }
+            self.onPeriodEnd = nil
+            let generation = self.periodGeneration
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.periodGeneration == generation else { return }
+                onPeriodEnd()
             }
         }
     }
@@ -426,7 +469,7 @@ public final class TimerManager: @unchecked Sendable { // @Observable in app; ob
         stopStoppageTimer()
         stoppageTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             guard let self = self else { return }
-            let now = Date()
+            let now = self.now()
             if let start = self.stoppageStartTime {
                 let current = self.stoppageAccumulated + now.timeIntervalSince(start)
                 self.lastSnapshot.formattedStoppageTime = self.formatMMSS(current)
@@ -442,9 +485,7 @@ public final class TimerManager: @unchecked Sendable { // @Observable in app; ob
                     let totalMatchElapsed = priorDurations + periodElapsed
                     self.lastSnapshot.matchTime = self.formatMMSS(totalMatchElapsed)
                 }
-                if let onTick = self.onTick {
-                    DispatchQueue.main.async { onTick(self.lastSnapshot) }
-                }
+                self.enqueueSnapshot()
             }
         }
         if let t = stoppageTimer { RunLoop.current.add(t, forMode: .common) }
@@ -470,7 +511,7 @@ public final class TimerManager: @unchecked Sendable { // @Observable in app; ob
         boundaryOverrunTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             guard let self else { return }
             guard self.activeMatch != nil, self.periodStartTime != nil else { return }
-            let now = Date()
+            let now = self.now()
 
             if let start = self.stoppageStartTime {
                 let currentStoppage = self.stoppageAccumulated + now.timeIntervalSince(start)
@@ -490,9 +531,7 @@ public final class TimerManager: @unchecked Sendable { // @Observable in app; ob
             }
 
             self.lastSnapshot.isInStoppage = true
-            if let onTick = self.onTick {
-                DispatchQueue.main.async { onTick(self.lastSnapshot) }
-            }
+            self.enqueueSnapshot()
         }
         if let t = boundaryOverrunTimer { RunLoop.current.add(t, forMode: .common) }
     }

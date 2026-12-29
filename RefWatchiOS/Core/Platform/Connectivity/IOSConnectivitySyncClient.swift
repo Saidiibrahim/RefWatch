@@ -16,21 +16,14 @@ extension Notification.Name {
   static let matchHistoryDidChange = Notification.Name("MatchHistoryDidChange")
 }
 
-/// iOS WatchConnectivity receiver for completed match snapshots.
-///
-/// Envelope
-/// - `type: "completedMatch"`
-/// - `data: Data` (JSON-encoded CompletedMatch, ISO8601 dates)
-///
-/// Responsibilities
-/// - Activate `WCSession` and listen for `sendMessage` and `transferUserInfo` payloads.
-/// - Decode off the main thread; persist and notify on the main actor.
-/// - Attach `ownerId` using the provided `AuthenticationProviding` if missing (idempotent).
-///
-/// Diagnostics (DEBUG only)
-/// - Posts `.syncNonrecoverableError` on malformed payloads or decode failures.
-/// - `.syncFallbackOccurred` is posted by the watch sender during error fallback.
+/// Receives owner-bound results and acknowledges them after saving to local history.
 final class IOSConnectivitySyncClient: NSObject {
+  struct WatchContextSession {
+    let canDeliver: Bool
+    let applicationContext: [String: Any]
+    let updateApplicationContext: ([String: Any]) throws -> Void
+  }
+
   private struct AggregateStatusSnapshot {
     let pendingSnapshotChunks: Int
     let lastSnapshotGeneratedAt: Date?
@@ -39,38 +32,55 @@ final class IOSConnectivitySyncClient: NSObject {
     let queuedDeltas: Int
   }
 
-  private let history: MatchHistoryStoring
+  private let history: WatchMatchHistoryStoring
   private let auth: AuthenticationProviding
   private let scheduleStore: ScheduleStoring?
   private let mediaHandler: WorkoutMediaCommandHandling?
+  private let watchMatchInbox: IOSWatchMatchInbox
+  private let receiptHandler: ((WatchMatchDelivery.Key) -> Void)?
+  private let diagnosticsNotifications: NotificationCenter
+  private let watchContextOverride: (@MainActor () -> WatchContextSession?)?
+  @MainActor private var watchContextNeedsRetry = false
   private let stateQueue = DispatchQueue(label: "IOSConnectivitySyncClient.state")
   private var signedInFlag: Bool = false
-  private var pendingMatches: [CompletedMatch] = []
+  private var snapshotOwnerID: UUID?
   private var aggregateSnapshots: [Data] = []
   private var pendingSnapshotChunks: Int = 0
   private var lastSnapshotGeneratedAt: Date?
   private var manualSyncRequestHandler: ((ManualSyncRequestMessage) -> Void)?
-  private var lastManualStatus: ManualSyncStatusMessage?
   private var pendingAggregateDeltas: [AggregateDeltaEnvelope] = []
   private var aggregateDeltaHandler: AggregateDeltaHandling?
   private var isProcessingAggregateDeltas = false
+  @MainActor private var aggregateRetry: Task<Void, Never>?
+  private let aggregateRetryDelay: Duration
   #if canImport(WatchConnectivity)
   private let queue = DispatchQueue(label: "IOSConnectivitySyncClient.decode")
   #endif
 
   init(
-    history: MatchHistoryStoring,
+    history: WatchMatchHistoryStoring,
     auth: AuthenticationProviding,
     scheduleStore: ScheduleStoring? = nil,
-    mediaHandler: WorkoutMediaCommandHandling? = nil)
+    mediaHandler: WorkoutMediaCommandHandling? = nil,
+    watchMatchInbox: IOSWatchMatchInbox = IOSWatchMatchInbox(),
+    receiptHandler: ((WatchMatchDelivery.Key) -> Void)? = nil,
+    aggregateRetryDelay: Duration = .seconds(30),
+    diagnosticsNotifications: NotificationCenter = .default,
+    watchContextOverride: (@MainActor () -> WatchContextSession?)? = nil)
   {
     self.history = history
     self.auth = auth
     self.scheduleStore = scheduleStore
     self.mediaHandler = mediaHandler
+    self.watchMatchInbox = watchMatchInbox
+    self.receiptHandler = receiptHandler
+    self.aggregateRetryDelay = aggregateRetryDelay
+    self.diagnosticsNotifications = diagnosticsNotifications
+    self.watchContextOverride = watchContextOverride
     super.init()
   }
 
+  @MainActor
   func activate() {
     #if canImport(WatchConnectivity)
     guard WCSession.isSupported() else { return }
@@ -80,6 +90,7 @@ final class IOSConnectivitySyncClient: NSObject {
     }
     WCSession.default.delegate = self
     WCSession.default.activate()
+    self.refreshWatchSession()
     #endif
   }
 
@@ -94,33 +105,13 @@ final class IOSConnectivitySyncClient: NSObject {
     #endif
   }
 
-  // Exposed for tests to bypass WCSession
-  func handleCompletedMatch(_ match: CompletedMatch) {
-    let shouldQueue = self.stateQueue.sync { () -> Bool in
-      guard self.signedInFlag else {
-        self.pendingMatches.append(match)
-        return true
-      }
-      return false
-    }
-
-    if shouldQueue {
-      AppLog.connectivity.notice("Queued completed match from watch while signed out")
-      NotificationCenter.default.post(name: .syncFallbackOccurred, object: nil, userInfo: [
-        "context": "ios.connectivity.queuedWhileSignedOut",
-      ])
-      return
-    }
-
-    persist(match)
-  }
-
   func setManualSyncRequestHandler(_ handler: ((ManualSyncRequestMessage) -> Void)?) {
     self.stateQueue.sync {
       self.manualSyncRequestHandler = handler
     }
   }
 
+  @MainActor
   func setAggregateDeltaHandler(_ handler: AggregateDeltaHandling?) {
     self.stateQueue.sync {
       self.aggregateDeltaHandler = handler
@@ -130,43 +121,22 @@ final class IOSConnectivitySyncClient: NSObject {
 
   /// Queues an aggregate delta for processing once signed in and a handler is available.
   /// Exposed as internal so test targets can inject envelopes without going through WCSession.
+  @MainActor
   func enqueueAggregateDelta(_ envelope: AggregateDeltaEnvelope) {
-    let state = self.stateQueue.sync { () -> (Bool, Bool, Bool, Bool) in
-      // Check for duplicate using idempotencyKey to prevent double processing
-      // when deltas arrive via both sendMessage and transferUserInfo.
-      let isDuplicate = self.pendingAggregateDeltas.contains {
-        $0.idempotencyKey == envelope.idempotencyKey
-      }
-      if isDuplicate {
-        AppLog.connectivity
-          .debug(
-            "Dropping duplicate aggregate delta idempotencyKey=\(envelope.idempotencyKey.uuidString, privacy: .public)")
-        return (false, false, false, true)
-      }
+    guard self.isSignedIn, let ownerID = self.currentOwnerID, envelope.ownerID == ownerID else { return }
+    self.stateQueue.sync {
+      guard !self.pendingAggregateDeltas.contains(where: {
+        $0.idempotencyKey == envelope.idempotencyKey && $0.ownerID == ownerID
+      }) else { return }
       self.pendingAggregateDeltas.append(envelope)
-      return (self.signedInFlag, self.aggregateDeltaHandler != nil, self.isProcessingAggregateDeltas, false)
     }
-    let signedIn = state.0
-    let handlerAvailable = state.1
-    let processing = state.2
-    let duplicate = state.3
-
-    if duplicate {
-      return
-    }
-
-    if handlerAvailable && signedIn && processing == false {
-      processPendingAggregateDeltas()
-    } else if handlerAvailable == false || signedIn == false {
-      NotificationCenter.default.post(name: .syncFallbackOccurred, object: nil, userInfo: [
-        "context": "ios.aggregate.delta.queued",
-      ])
-    }
+    self.processPendingAggregateDeltas()
   }
 
+  @MainActor
   func enqueueAggregateSnapshots(_ snapshots: [AggregateSnapshotPayload]) {
     #if canImport(WatchConnectivity)
-    guard WCSession.isSupported() else { return }
+    guard WCSession.isSupported(), self.isSignedIn, let ownerID = self.currentOwnerID else { return }
     let encoder = AggregateSyncCoding.makeEncoder()
     var dataPayloads: [Data] = []
     for snapshot in snapshots {
@@ -175,7 +145,7 @@ final class IOSConnectivitySyncClient: NSObject {
         dataPayloads.append(data)
       } catch {
         DispatchQueue.main.async {
-          NotificationCenter.default.post(name: .syncNonrecoverableError, object: nil, userInfo: [
+          self.diagnosticsNotifications.post(name: .syncNonrecoverableError, object: nil, userInfo: [
             "error": "aggregate encode failed",
             "context": "ios.aggregate.encode",
           ])
@@ -186,6 +156,7 @@ final class IOSConnectivitySyncClient: NSObject {
 
     self.stateQueue.sync {
       self.aggregateSnapshots = dataPayloads
+      self.snapshotOwnerID = ownerID
       self.pendingSnapshotChunks = dataPayloads.count
       self.lastSnapshotGeneratedAt = snapshots.last?.generatedAt
     }
@@ -203,6 +174,7 @@ final class IOSConnectivitySyncClient: NSObject {
     case .inactive, .notActivated:
       return .unknown
     case .activated:
+      guard session.isPaired, session.isWatchAppInstalled else { return .unknown }
       return session.isReachable ? .reachable : .unreachable
     @unknown default:
       return .unknown
@@ -222,14 +194,16 @@ final class IOSConnectivitySyncClient: NSObject {
     }
   }
 
+  @MainActor
   func sendManualSyncStatus(_ status: ManualSyncStatusMessage) {
     #if canImport(WatchConnectivity)
-    guard WCSession.isSupported() else { return }
-    self.stateQueue.sync { self.lastManualStatus = status }
+    guard WCSession.isSupported(), self.isSignedIn, let ownerID = self.currentOwnerID else { return }
+    let session = WCSession.default
+    guard self.canDeliver(to: session) else { return }
     let encoder = AggregateSyncCoding.makeEncoder()
     guard let data = try? encoder.encode(status) else {
       DispatchQueue.main.async {
-        NotificationCenter.default.post(name: .syncNonrecoverableError, object: nil, userInfo: [
+        self.diagnosticsNotifications.post(name: .syncNonrecoverableError, object: nil, userInfo: [
           "error": "manual status encode failed",
           "context": "ios.aggregate.status.encode",
         ])
@@ -240,59 +214,41 @@ final class IOSConnectivitySyncClient: NSObject {
       "type": status.type,
       "payload": data,
     ]
-    let session = WCSession.default
-    sendWithFallback(payload, context: "ios.aggregate.status.send", session: session)
+    sendWithFallback(payload, context: "ios.aggregate.status.send", ownerID: ownerID, session: session)
     #endif
   }
 
-  /// Deactivates the WCSession delegate to avoid dangling references when the app
-  /// transitions to background or the controller is torn down.
+  /// Releases this account's session delegate while keeping staged results available for future sign-in.
+  @MainActor
   func deactivate() {
     #if canImport(WatchConnectivity)
     guard WCSession.isSupported() else { return }
     if WCSession.default.delegate === self {
+      self.publishCompletedMatchOwner(clear: true)
       WCSession.default.delegate = nil
     }
     #endif
   }
 
+  @MainActor
   func handleAuthState(_ state: AuthState) {
     switch state {
     case .signedOut:
-      let hadPending = self.stateQueue.sync { () -> Bool in
-        let previouslySignedIn = self.signedInFlag
+      self.aggregateRetry?.cancel()
+      self.aggregateRetry = nil
+      self.stateQueue.sync {
         self.signedInFlag = false
-        if previouslySignedIn { self.pendingMatches.removeAll() }
         self.aggregateSnapshots.removeAll()
+        self.snapshotOwnerID = nil
         self.pendingSnapshotChunks = 0
         self.lastSnapshotGeneratedAt = nil
         self.pendingAggregateDeltas.removeAll()
-        return previouslySignedIn
       }
+      self.publishCompletedMatchOwner(clear: true)
       postAggregateStatus()
-      if hadPending {
-        AppLog.connectivity.notice("Discarded queued watch payloads after sign-out")
-        NotificationCenter.default.post(name: .syncFallbackOccurred, object: nil, userInfo: [
-          "context": "ios.connectivity.discardedOnSignOut",
-        ])
-      } else {
-        AppLog.connectivity.notice("Watch sync paused: signed-out state")
-      }
     case .signedIn:
-      let queued = self.stateQueue.sync { () -> [CompletedMatch] in
-        self.signedInFlag = true
-        let matches = self.pendingMatches
-        self.pendingMatches.removeAll()
-        return matches
-      }
-      if queued.isEmpty == false {
-        AppLog.connectivity.notice("Flushing \(queued.count) queued watch payload(s) after sign-in")
-        NotificationCenter.default.post(name: .syncFallbackOccurred, object: nil, userInfo: [
-          "context": "ios.connectivity.flushQueued",
-        ])
-        queued.forEach { persist($0) }
-      }
-      processPendingAggregateDeltas()
+      self.stateQueue.sync { self.signedInFlag = true }
+      self.refreshWatchSession()
     }
   }
 }
@@ -303,129 +259,182 @@ extension IOSConnectivitySyncClient {
   }
 
   @MainActor
-  private func markScheduleCompleted(_ snapshot: CompletedMatch) {
-    guard let scheduleStore else { return }
+  private var currentOwnerID: UUID? {
+    self.auth.currentUserId.flatMap(UUID.init(uuidString:))
+  }
 
-    // FIXED: Use scheduledMatchId from the snapshot, not match.id
-    guard let scheduledId = snapshot.match.scheduledMatchId else {
-      // OK - manually created matches have no schedule link
-      #if DEBUG
-      AppLog.connectivity.debug("Completed match has no scheduledMatchId - skipping schedule update")
-      #endif
-      return
-    }
-
-    if let schedule = scheduleStore.loadAll().first(where: { $0.id == scheduledId }) {
-      var updated = schedule
-      updated.status = .completed
-      try? scheduleStore.save(updated)
-
-      #if DEBUG
-      AppLog.connectivity
-        .debug("✅ Watch completion: marked schedule \(scheduledId.uuidString, privacy: .public) completed")
-      #endif
-    } else {
-      #if DEBUG
-      NotificationCenter.default.post(name: .syncFallbackOccurred, object: nil, userInfo: [
-        "context": "ios.connectivity.scheduleNotFound",
-        "scheduledId": scheduledId.uuidString,
-      ])
-      #endif
+  @MainActor
+  func drainWatchMatches() {
+    guard self.isSignedIn, let ownerID = self.currentOwnerID else { return }
+    do {
+      for key in try self.watchMatchInbox.pending(for: ownerID) {
+        self.saveWatchMatch(key)
+      }
+    } catch {
+      self.reportWatchSyncError(context: "ios.watchMatch.inbox")
     }
   }
 
-  private func persist(_ match: CompletedMatch) {
-    Task { @MainActor in
-      let snapshot = match.attachingOwnerIfMissing(using: self.auth)
-      do {
-        try self.history.save(snapshot)
-        self.markScheduleCompleted(snapshot) // FIXED: Pass snapshot, not ID
-      } catch {
-        AppLog.history.error("Failed to save synced snapshot: \(error.localizedDescription, privacy: .public)")
-        NotificationCenter.default.post(name: .syncNonrecoverableError, object: nil, userInfo: [
-          "error": "save failed",
-          "context": "ios.connectivity.saveHistory",
-        ])
+  @MainActor
+  func saveWatchMatch(_ key: WatchMatchDelivery.Key) {
+    guard self.isSignedIn, key.ownerID == self.currentOwnerID else { return }
+    do {
+      if self.watchMatchInbox.isSaved(key) {
+        self.watchMatchInbox.removePending(key)
+      } else {
+        let snapshot = try self.watchMatchInbox.snapshot(for: key)
+        guard WatchMatchDelivery.Key(snapshot: snapshot) == key else {
+          self.reportWatchSyncError(context: "ios.watchMatch.identity")
+          return
+        }
+        // No account transition can interleave with this synchronous main-actor save.
+        if let saved = try self.history.saveWatchResultIfAbsent(snapshot) {
+          try self.markScheduleCompleted(saved, ownerID: key.ownerID)
+        }
+        try self.watchMatchInbox.markSaved(key)
+        NotificationCenter.default.post(name: .matchHistoryDidChange, object: nil)
       }
-      NotificationCenter.default.post(name: .matchHistoryDidChange, object: nil)
+      self.acknowledgeWatchMatch(key)
+    } catch {
+      self.reportWatchSyncError(context: "ios.watchMatch.save")
     }
+  }
+
+  @MainActor
+  private func acknowledgeWatchMatch(_ key: WatchMatchDelivery.Key) {
+    guard key.ownerID == self.currentOwnerID else { return }
+    if let receiptHandler {
+      receiptHandler(key)
+      return
+    }
+    #if canImport(WatchConnectivity)
+    guard WCSession.isSupported() else { return }
+    let session = WCSession.default
+    guard self.canDeliver(to: session) else { return }
+    session.transferUserInfo(WatchMatchDelivery.Message.savedReceipt.metadata(for: key))
+    #endif
+  }
+
+  private func reportWatchSyncError(context: String, message: String = "completed match handoff failed") {
+    DispatchQueue.main.async {
+      self.diagnosticsNotifications.post(name: .syncNonrecoverableError, object: nil, userInfo: [
+        "error": message,
+        "context": context,
+      ])
+    }
+  }
+
+  @MainActor
+  private func markScheduleCompleted(_ snapshot: CompletedMatch, ownerID: UUID) throws {
+    guard let scheduleStore, let scheduledID = snapshot.scheduledMatchId,
+          var schedule = scheduleStore.loadAll().first(where: { $0.id == scheduledID }),
+          schedule.ownerSupabaseId.flatMap(UUID.init(uuidString:)) == ownerID,
+          schedule.status == .scheduled || schedule.status == .inProgress else { return }
+    schedule.status = .completed
+    try scheduleStore.save(schedule)
   }
 
   // MARK: - Schedule status updates from Watch
 
   @MainActor
   private func handleScheduleStatusUpdate(_ payload: [String: Any]) {
-    guard let scheduleStore else { return }
-    guard let idString = payload["scheduledId"] as? String, let scheduledId = UUID(uuidString: idString) else {
-      AppLog.connectivity.error("Malformed scheduleStatusUpdate payload")
-      return
-    }
-    guard let status = payload["status"] as? String else { return }
-    let all = scheduleStore.loadAll()
-    guard var schedule = all.first(where: { $0.id == scheduledId }) else { return }
-    switch status.lowercased() {
-    case "in_progress":
-      schedule.status = .inProgress
-    case "completed":
-      schedule.status = .completed
-    case "canceled":
-      schedule.status = .canceled
-    default:
-      schedule.status = .scheduled
-    }
+    guard self.isSignedIn, let scheduleStore, let ownerID = self.currentOwnerID,
+          (payload["ownerID"] as? String).flatMap(UUID.init(uuidString:)) == ownerID,
+          payload["status"] as? String == "in_progress",
+          let scheduledID = (payload["scheduledId"] as? String).flatMap(UUID.init(uuidString:)),
+          var schedule = scheduleStore.loadAll().first(where: { $0.id == scheduledID }),
+          schedule.ownerSupabaseId.flatMap(UUID.init(uuidString:)) == ownerID,
+          schedule.status == .scheduled else { return }
+    schedule.status = .inProgress
     try? scheduleStore.save(schedule)
-    AppLog.connectivity
-      .debug(
-        "📲 Applied scheduleStatusUpdate id=\(scheduledId.uuidString, privacy: .public) status=\(status, privacy: .public)")
   }
 
-  private func flushAggregateSnapshots() {
+  @MainActor
+  private func watchContextSession() -> WatchContextSession? {
+    if let watchContextOverride { return watchContextOverride() }
     #if canImport(WatchConnectivity)
-    guard WCSession.isSupported() else { return }
+    guard WCSession.isSupported() else { return nil }
     let session = WCSession.default
+    guard session.delegate === self, session.activationState == .activated else { return nil }
+    return WatchContextSession(
+      canDeliver: self.canDeliver(to: session),
+      applicationContext: session.applicationContext,
+      updateApplicationContext: session.updateApplicationContext)
+    #else
+    return nil
+    #endif
+  }
 
-    // Gate on activation state to prevent "session has not been activated" errors.
-    // Snapshots will be retried automatically from activationDidCompleteWith callback.
-    guard session.activationState == .activated else {
-      AppLog.connectivity.info("Deferring aggregate snapshot flush until WCSession activation completes")
+  @MainActor
+  @discardableResult
+  private func publishCompletedMatchOwner(clear: Bool = false, snapshot: Data? = nil, force: Bool = false) -> Bool {
+    guard let session = self.watchContextSession() else { return false }
+    let shouldRepublish = force || self.watchContextNeedsRetry
+    let previousOwner = session.applicationContext[WatchMatchDelivery.ownerContextKey] as? String
+    let previousSnapshot = session.applicationContext[WatchMatchDelivery.scopedAggregateSnapshot] as? Data
+    let desiredOwner = clear || !self.isSignedIn ? "" : self.currentOwnerID?.uuidString ?? ""
+    // Strip old account state even when the counterpart disappeared, if the SDK allows it.
+    let owner = session.canDeliver ? desiredOwner : ""
+    let needsClear = owner.isEmpty && (previousOwner?.isEmpty == false || previousSnapshot != nil)
+      && (desiredOwner.isEmpty || previousOwner != desiredOwner)
+    guard session.canDeliver || needsClear else { return false }
+    var context: [String: Any] = [WatchMatchDelivery.ownerContextKey: owner]
+    if !owner.isEmpty {
+      if let snapshot {
+        context[WatchMatchDelivery.scopedAggregateSnapshot] = snapshot
+      } else if previousOwner == owner {
+        if !shouldRepublish { return true }
+        context[WatchMatchDelivery.scopedAggregateSnapshot] = previousSnapshot
+      }
+    } else if !shouldRepublish && !needsClear && previousOwner?.isEmpty == true {
+      return true
+    }
+    do {
+      try session.updateApplicationContext(context)
+      self.watchContextNeedsRetry = false
+      return session.canDeliver
+    } catch {
+      self.watchContextNeedsRetry = true
+      self.reportWatchTransportError(
+        error,
+        context: "ios.watchMatch.ownerContext",
+        message: owner.isEmpty ? "Could not clear the Watch account" : "Could not update the Watch account and library")
+      return false
+    }
+  }
+
+  @MainActor
+  private func flushAggregateSnapshots(forceOwnerPublication: Bool = false) {
+    #if canImport(WatchConnectivity)
+    guard self.isSignedIn, let ownerID = self.currentOwnerID else {
+      self.publishCompletedMatchOwner(clear: true, force: forceOwnerPublication)
       return
     }
-
-    let snapshots = self.stateQueue.sync { self.aggregateSnapshots }
-    guard snapshots.isEmpty == false else { return }
+    let snapshots = self.stateQueue.sync { self.snapshotOwnerID == ownerID ? self.aggregateSnapshots : [] }
+    // Keep the batch queued if publishing fails. Activation and Watch state changes retry it.
+    guard self.publishCompletedMatchOwner(snapshot: snapshots.last, force: forceOwnerPublication),
+          !snapshots.isEmpty, WCSession.isSupported() else { return }
+    let session = WCSession.default
+    guard self.canDeliver(to: session) else { return }
 
     // Send each snapshot using sendMessage with fallback to transferUserInfo on error.
     // This ensures single delivery per snapshot instead of duplicate transmissions.
     for data in snapshots {
       let payload: [String: Any] = [
-        "type": "aggregatesSnapshot",
+        "type": WatchMatchDelivery.scopedAggregateSnapshot,
         "payload": data,
+        "ownerID": ownerID.uuidString,
       ]
-      self.sendWithFallback(payload, context: "ios.aggregate.snapshot.send", session: session)
-    }
-
-    // Update application context with the last chunk for background delivery.
-    // This provides a lightweight snapshot when the watch wakes up.
-    if let last = snapshots.last {
-      do {
-        try session.updateApplicationContext(["aggregatesSnapshot": last])
-      } catch {
-        DispatchQueue.main.async {
-          NotificationCenter.default.post(name: .syncNonrecoverableError, object: nil, userInfo: [
-            "error": error.localizedDescription,
-            "context": "ios.aggregate.updateContext",
-          ])
-        }
-      }
+      self.sendWithFallback(payload, context: "ios.aggregate.snapshot.send", ownerID: ownerID, session: session)
     }
 
     // Clear bookkeeping after handing off to WCSession.
     // This ensures diagnostics reflect reality instead of permanently showing stale counters.
     self.stateQueue.sync {
       self.aggregateSnapshots.removeAll()
+      self.snapshotOwnerID = nil
       self.pendingSnapshotChunks = 0
     }
-    self.postAggregateStatus()
     #endif
   }
 
@@ -440,7 +449,7 @@ extension IOSConnectivitySyncClient {
     }
     let connectivity = self.reachabilityStatus()
     DispatchQueue.main.async {
-      NotificationCenter.default.post(name: .syncStatusUpdate, object: nil, userInfo: [
+      self.diagnosticsNotifications.post(name: .syncStatusUpdate, object: nil, userInfo: [
         "component": "aggregateSync",
         "pendingPushes": status.pendingSnapshotChunks,
         "pendingDeletions": 0,
@@ -455,26 +464,64 @@ extension IOSConnectivitySyncClient {
     }
   }
 
-  private func handleSendMessageError(_ error: Error, payload: [String: Any], context: String) {
-    AppLog.connectivity
-      .error("sendMessage failed (\(context, privacy: .public)): \(error.localizedDescription, privacy: .public)")
-    NotificationCenter.default.post(name: .syncFallbackOccurred, object: nil, userInfo: [
-      "context": context,
-    ])
+  #if canImport(WatchConnectivity)
+  private func canDeliver(to session: WCSession) -> Bool {
+    session.delegate === self && session.activationState == .activated
+      && session.isPaired && session.isWatchAppInstalled
+  }
+
+  private func isMissingCounterpart(_ error: Error) -> Bool {
+    let failure = error as NSError
+    return failure.domain == WCErrorDomain && (
+      failure.code == WCError.Code.deviceNotPaired.rawValue ||
+        failure.code == WCError.Code.watchAppNotInstalled.rawValue)
+  }
+  #endif
+
+  private func reportWatchTransportError(_ error: Error, context: String, message: String) {
     #if canImport(WatchConnectivity)
-    if WCSession.isSupported() {
-      WCSession.default.transferUserInfo(payload)
-    }
+    guard !self.isMissingCounterpart(error) else { return }
     #endif
+    self.reportWatchSyncError(context: context, message: message)
+  }
+
+  @MainActor
+  func refreshWatchSession(forceOwnerPublication: Bool = false) {
+    self.flushAggregateSnapshots(forceOwnerPublication: forceOwnerPublication)
+    self.drainWatchMatches()
+    self.processPendingAggregateDeltas()
+    self.postAggregateStatus()
+  }
+
+  #if canImport(WatchConnectivity)
+  @MainActor
+  private func handleSendMessageError(
+    _ error: Error,
+    payload: [String: Any],
+    context: String,
+    ownerID: UUID,
+    session: WCSession)
+  {
+    guard session.delegate === self, self.isSignedIn, self.currentOwnerID == ownerID,
+          !self.isMissingCounterpart(error) else { return }
+    guard self.canDeliver(to: session) else {
+      self.reportWatchTransportError(error, context: context, message: "Could not deliver a Watch sync message")
+      return
+    }
+    self.diagnosticsNotifications.post(name: .syncFallbackOccurred, object: nil, userInfo: ["context": context])
+    session.transferUserInfo(payload)
   }
 
   /// Sends payload using sendMessage with fallback to transferUserInfo only on error.
   /// This ensures single delivery instead of duplicate transmissions.
+  @MainActor
   private func sendWithFallback(
     _ payload: [String: Any],
     context: String,
+    ownerID: UUID,
     session: WCSession)
   {
+    guard self.canDeliver(to: session) else { return }
     if session.isReachable {
       session.sendMessage(
         payload,
@@ -483,58 +530,70 @@ extension IOSConnectivitySyncClient {
         },
         errorHandler: { [weak self] error in
           // Only fallback to durable transfer on ERROR
-          self?.queue.async { [weak self] in
-            self?.handleSendMessageError(error, payload: payload, context: context)
+          Task { @MainActor [weak self] in
+            self?.handleSendMessageError(error, payload: payload, context: context, ownerID: ownerID, session: session)
           }
         })
     } else {
       // Not reachable - skip sendMessage entirely, use durable transfer
-      NotificationCenter.default.post(name: .syncFallbackOccurred, object: nil, userInfo: [
+      self.diagnosticsNotifications.post(name: .syncFallbackOccurred, object: nil, userInfo: [
         "context": "\(context).unreachable",
       ])
       session.transferUserInfo(payload)
     }
   }
+  #endif
 
+  @MainActor
   private func processPendingAggregateDeltas() {
-    let work = self.stateQueue.sync { () -> (AggregateDeltaHandling, [AggregateDeltaEnvelope])? in
-      guard self.signedInFlag, let handler = aggregateDeltaHandler, isProcessingAggregateDeltas == false else {
-        return nil
-      }
-      guard self.pendingAggregateDeltas.isEmpty == false else { return nil }
+    guard self.aggregateRetry == nil, let ownerID = self.currentOwnerID else { return }
+    let handler = self.stateQueue.sync { () -> AggregateDeltaHandling? in
+      guard self.signedInFlag, let handler = self.aggregateDeltaHandler, !self.isProcessingAggregateDeltas,
+            self.pendingAggregateDeltas.contains(where: { $0.ownerID == ownerID }) else { return nil }
       self.isProcessingAggregateDeltas = true
-      let envelopes = self.pendingAggregateDeltas
-      self.pendingAggregateDeltas.removeAll()
-      return (handler, envelopes)
+      return handler
     }
 
-    guard let (handler, envelopes) = work else { return }
+    guard let handler else { return }
 
     Task { @MainActor [weak self] in
       guard let self else { return }
-      var failedEnvelope: AggregateDeltaEnvelope?
-      for envelope in envelopes {
+      defer {
+        self.stateQueue.sync { self.isProcessingAggregateDeltas = false }
+        self.processPendingAggregateDeltas()
+      }
+
+      while self.currentOwnerID == ownerID, self.isSignedIn {
+        let envelope = self.stateQueue.sync {
+          guard self.aggregateDeltaHandler != nil else { return nil as AggregateDeltaEnvelope? }
+          return self.pendingAggregateDeltas.first(where: { $0.ownerID == ownerID })
+        }
+        guard let envelope else { return }
         do {
           try await handler.processDelta(envelope)
         } catch {
-          failedEnvelope = envelope
-          break
+          guard self.currentOwnerID == ownerID, self.isSignedIn else { return }
+          self.retryAggregateDeltasLater()
+          return
+        }
+        self.stateQueue.sync {
+          self.pendingAggregateDeltas.removeAll {
+            $0.ownerID == ownerID && $0.idempotencyKey == envelope.idempotencyKey
+          }
         }
       }
+    }
+  }
 
-      self.stateQueue.sync {
-        if let failed = failedEnvelope {
-          self.pendingAggregateDeltas.insert(failed, at: 0)
-        }
-        self.isProcessingAggregateDeltas = false
-      }
-
-      if failedEnvelope != nil {
-        NotificationCenter.default.post(name: .syncFallbackOccurred, object: nil, userInfo: [
-          "context": "ios.aggregate.delta.retry",
-        ])
-      }
-
+  @MainActor
+  private func retryAggregateDeltasLater() {
+    self.diagnosticsNotifications.post(name: .syncFallbackOccurred, object: nil, userInfo: [
+      "context": "ios.aggregate.delta.retry",
+    ])
+    self.aggregateRetry = Task { @MainActor [weak self, aggregateRetryDelay] in
+      try? await Task.sleep(for: aggregateRetryDelay)
+      guard let self, !Task.isCancelled else { return }
+      self.aggregateRetry = nil
       self.processPendingAggregateDeltas()
     }
   }
@@ -547,12 +606,17 @@ extension IOSConnectivitySyncClient: WCSessionDelegate {
     activationDidCompleteWith activationState: WCSessionActivationState,
     error: Error?)
   {
-    self.flushAggregateSnapshots()
-    self.postAggregateStatus()
+    self.scheduleWatchRefresh(session, forceOwnerPublication: true, activationError: error)
   }
 
   func sessionDidBecomeInactive(_ session: WCSession) {}
-  func sessionDidDeactivate(_ session: WCSession) {}
+
+  func sessionDidDeactivate(_ session: WCSession) {
+    Task { @MainActor [weak self] in
+      guard let self, session.delegate === self else { return }
+      self.activate()
+    }
+  }
 
   /// Handles immediate messages. Decodes off the main thread and merges on main.
   func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
@@ -560,84 +624,19 @@ extension IOSConnectivitySyncClient: WCSessionDelegate {
 
     switch type {
     case "scheduleStatusUpdate":
-      self.handleScheduleStatusUpdate(message)
+      Task { @MainActor [weak self] in self?.handleScheduleStatusUpdate(message) }
 
     case "completedMatch":
-      guard let data = message["data"] as? Data else {
-        DispatchQueue.main.async {
-          NotificationCenter.default.post(
-            name: .syncNonrecoverableError,
-            object: nil,
-            userInfo: ["error": "missing data", "context": "ios.didReceiveMessage.payload"])
-        }
-        return
-      }
-      self.queue.async { [weak self] in
-        let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
-        guard let match = try? decoder.decode(CompletedMatch.self, from: data) else {
-          DispatchQueue.main.async {
-            NotificationCenter.default.post(
-              name: .syncNonrecoverableError,
-              object: nil,
-              userInfo: ["error": "decode failed", "context": "ios.didReceiveMessage.decode"])
-          }
-          return
-        }
-        self?.handleCompletedMatch(match)
-      }
+      self.quarantineLegacyWatchMatch(message)
 
     case "mediaCommand":
       self.handleMediaCommandPayload(message)
 
     case "syncRequest":
-      guard let data = message["payload"] as? Data else {
-        DispatchQueue.main.async {
-          NotificationCenter.default.post(name: .syncNonrecoverableError, object: nil, userInfo: [
-            "error": "missing payload",
-            "context": "ios.didReceiveMessage.syncRequest",
-          ])
-        }
-        return
-      }
-      self.queue.async { [weak self] in
-        let decoder = AggregateSyncCoding.makeDecoder()
-        guard let request = try? decoder.decode(ManualSyncRequestMessage.self, from: data) else {
-          DispatchQueue.main.async {
-            NotificationCenter.default.post(name: .syncNonrecoverableError, object: nil, userInfo: [
-              "error": "decode failed",
-              "context": "ios.didReceiveMessage.syncRequest.decode",
-            ])
-          }
-          return
-        }
-        DispatchQueue.main.async {
-          self?.manualSyncRequestHandler?(request)
-        }
-      }
+      self.handleManualSyncPayload(message)
 
     case "aggregateDelta":
-      guard let data = message["payload"] as? Data else {
-        DispatchQueue.main.async {
-          NotificationCenter.default.post(name: .syncNonrecoverableError, object: nil, userInfo: [
-            "error": "missing payload",
-            "context": "ios.didReceiveMessage.aggregateDelta.payload",
-          ])
-        }
-        return
-      }
-      self.queue.async { [weak self] in
-        let decoder = AggregateSyncCoding.makeDecoder()
-        guard let envelope = try? decoder.decode(AggregateDeltaEnvelope.self, from: data) else {
-          DispatchQueue.main.async {
-            NotificationCenter.default.post(name: .syncNonrecoverableError, object: nil, userInfo: [
-              "error": "decode failed",
-              "context": "ios.didReceiveMessage.aggregateDelta.decode",
-            ])
-          }
-          return
-        }
-        self?.enqueueAggregateDelta(envelope)
-      }
+      self.handleAggregateDeltaPayload(message)
 
     default:
       break
@@ -650,67 +649,105 @@ extension IOSConnectivitySyncClient: WCSessionDelegate {
 
     switch type {
     case "scheduleStatusUpdate":
-      self.handleScheduleStatusUpdate(userInfo)
+      Task { @MainActor [weak self] in self?.handleScheduleStatusUpdate(userInfo) }
 
     case "completedMatch":
-      guard let data = userInfo["data"] as? Data else {
-        DispatchQueue.main.async {
-          NotificationCenter.default.post(
-            name: .syncNonrecoverableError,
-            object: nil,
-            userInfo: ["error": "missing data", "context": "ios.didReceiveUserInfo.payload"])
-        }
-        return
-      }
-      self.queue.async { [weak self] in
-        let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
-        guard let match = try? decoder.decode(CompletedMatch.self, from: data) else {
-          DispatchQueue.main.async {
-            NotificationCenter.default.post(
-              name: .syncNonrecoverableError,
-              object: nil,
-              userInfo: ["error": "decode failed", "context": "ios.didReceiveUserInfo.decode"])
-          }
-          return
-        }
-        self?.handleCompletedMatch(match)
-      }
+      self.quarantineLegacyWatchMatch(userInfo)
 
     case "mediaCommand":
       self.handleMediaCommandPayload(userInfo)
 
+    case "syncRequest":
+      self.handleManualSyncPayload(userInfo)
+
     case "aggregateDelta":
-      guard let data = userInfo["payload"] as? Data else {
-        DispatchQueue.main.async {
-          NotificationCenter.default.post(name: .syncNonrecoverableError, object: nil, userInfo: [
-            "error": "missing payload",
-            "context": "ios.didReceiveUserInfo.aggregateDelta.payload",
-          ])
-        }
-        return
-      }
-      self.queue.async { [weak self] in
-        let decoder = AggregateSyncCoding.makeDecoder()
-        guard let envelope = try? decoder.decode(AggregateDeltaEnvelope.self, from: data) else {
-          DispatchQueue.main.async {
-            NotificationCenter.default.post(name: .syncNonrecoverableError, object: nil, userInfo: [
-              "error": "decode failed",
-              "context": "ios.didReceiveUserInfo.aggregateDelta.decode",
-            ])
-          }
-          return
-        }
-        self?.enqueueAggregateDelta(envelope)
-      }
+      self.handleAggregateDeltaPayload(userInfo)
 
     default:
       break
     }
   }
 
+  func session(_ session: WCSession, didReceive file: WCSessionFile) {
+    guard let key = WatchMatchDelivery.Message.completedMatch.key(from: file.metadata ?? [:]) else { return }
+    do {
+      // The SDK deletes fileURL after this delegate callback returns.
+      let data = try Data(contentsOf: file.fileURL, options: .mappedIfSafe)
+      guard WatchMatchDelivery.Key(snapshot: try WatchMatchDelivery.decode(data)) == key else {
+        self.reportWatchSyncError(context: "ios.watchMatch.metadata")
+        return
+      }
+      try self.watchMatchInbox.stage(data, key: key)
+    } catch {
+      self.reportWatchSyncError(context: "ios.watchMatch.stage")
+      return
+    }
+    Task { @MainActor [weak self] in self?.saveWatchMatch(key) }
+  }
+
   func sessionReachabilityDidChange(_ session: WCSession) {
-    self.flushAggregateSnapshots()
-    self.postAggregateStatus()
+    self.scheduleWatchRefresh(session)
+  }
+
+  func sessionWatchStateDidChange(_ session: WCSession) {
+    self.scheduleWatchRefresh(session, forceOwnerPublication: true)
+  }
+
+  private func scheduleWatchRefresh(
+    _ session: WCSession,
+    forceOwnerPublication: Bool = false,
+    activationError: Error? = nil)
+  {
+    Task { @MainActor [weak self] in
+      guard let self, session.delegate === self else { return }
+      if let activationError {
+        self.reportWatchTransportError(
+          activationError, context: "ios.watchMatch.activation", message: "Could not start the Watch connection")
+      }
+      self.refreshWatchSession(forceOwnerPublication: forceOwnerPublication)
+    }
+  }
+
+  private func quarantineLegacyWatchMatch(_ payload: [String: Any]) {
+    do {
+      guard let data = payload["data"] as? Data else {
+        self.reportWatchSyncError(context: "ios.watchMatch.legacy")
+        return
+      }
+      let decoder = JSONDecoder()
+      decoder.dateDecodingStrategy = .iso8601
+      let snapshot = try decoder.decode(CompletedMatch.self, from: data)
+      try self.watchMatchInbox.quarantineLegacy(data, id: snapshot.id)
+      self.diagnosticsNotifications.post(name: .syncFallbackOccurred, object: nil, userInfo: [
+        "context": "ios.watchMatch.legacyUnassigned",
+      ])
+    } catch {
+      self.reportWatchSyncError(context: "ios.watchMatch.legacy")
+    }
+  }
+
+  private func handleAggregateDeltaPayload(_ payload: [String: Any]) {
+    guard let data = payload["payload"] as? Data else { return }
+    self.queue.async { [weak self] in
+      guard let self else { return }
+      guard let envelope = try? AggregateSyncCoding.makeDecoder().decode(AggregateDeltaEnvelope.self, from: data)
+      else {
+        self.reportWatchSyncError(context: "ios.aggregate.delta.decode", message: "invalid library change payload")
+        return
+      }
+      Task { @MainActor [weak self] in self?.enqueueAggregateDelta(envelope) }
+    }
+  }
+
+  private func handleManualSyncPayload(_ payload: [String: Any]) {
+    guard let data = payload["payload"] as? Data,
+          let request = try? AggregateSyncCoding.makeDecoder().decode(ManualSyncRequestMessage.self, from: data)
+    else { return }
+    Task { @MainActor [weak self] in
+      guard let self, self.isSignedIn, self.currentOwnerID != nil else { return }
+      let handler = self.stateQueue.sync { self.manualSyncRequestHandler }
+      handler?(request)
+    }
   }
 
   private func handleMediaCommandPayload(_ payload: [String: Any]) {

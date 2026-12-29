@@ -259,7 +259,7 @@ extension AggregateScheduleRecord {
     do {
       return try matchSheetDecoder.decode(ScheduledMatchSheet.self, from: data)
     } catch {
-      log.error("Failed to decode watch aggregate match sheet data: \(error.localizedDescription, privacy: .public)")
+      log.error("Failed to decode watch aggregate match sheet data")
       return nil
     }
   }
@@ -330,6 +330,7 @@ final class AggregateSnapshotChunkRecord {
 @Model
 final class AggregateDeltaRecord {
   @Attribute(.unique) var id: UUID
+  var ownerID: UUID?
   var entityRaw: String
   var actionRaw: String
   var payloadData: Data?
@@ -354,9 +355,11 @@ final class AggregateDeltaRecord {
     requiresSnapshotRefresh: Bool = false,
     enqueuedAt: Date = Date(),
     lastAttemptAt: Date? = nil,
-    failureCount: Int = 0
+    failureCount: Int = 0,
+    ownerID: UUID? = nil
   ) {
     self.id = id
+    self.ownerID = ownerID
     self.entityRaw = entityRaw
     self.actionRaw = actionRaw
     self.payloadData = payloadData
@@ -374,6 +377,8 @@ final class AggregateDeltaRecord {
 @Model
 final class AggregateSyncStatusRecord {
   @Attribute(.unique) var id: String
+  var libraryOwnerID: UUID?
+  var snapshotOwnerID: UUID?
   var lastSnapshotGeneratedAt: Date?
   var lastSnapshotAppliedAt: Date?
   var pendingSnapshotChunks: Int

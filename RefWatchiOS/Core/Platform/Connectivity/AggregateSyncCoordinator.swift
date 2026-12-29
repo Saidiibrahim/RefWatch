@@ -16,14 +16,15 @@ final class AggregateSyncCoordinator {
   private let venueStore: VenueLibraryStoring
   private let scheduleStore: ScheduleStoring
   private let historyStore: MatchHistoryStoring
-  private let auth: SupabaseAuthStateProviding
+  private let auth: AuthStateProviding
   private let client: IOSConnectivitySyncClient
   private let builder: AggregateSnapshotBuilder
+  private let diagnosticsNotifications: NotificationCenter
 
   private var cancellables = Set<AnyCancellable>()
   private var historyObserver: NSObjectProtocol?
   private var snapshotRefreshTask: Task<Void, Never>?
-  private var lastSupabaseRefresh: Date?
+  private var lastRemoteRefresh: Date?
   private var lastSnapshotAt: Date?
   private var lastSnapshotChunkCount: Int = 0
   private var lastAcknowledgedChangeIds: [UUID] = []
@@ -36,10 +37,11 @@ final class AggregateSyncCoordinator {
     venueStore: VenueLibraryStoring,
     scheduleStore: ScheduleStoring,
     historyStore: MatchHistoryStoring,
-    auth: SupabaseAuthStateProviding,
+    auth: AuthStateProviding,
     client: IOSConnectivitySyncClient,
     builder: AggregateSnapshotBuilder,
-    acknowledgedChangeIdsProvider: @escaping () -> [UUID] = { [] })
+    acknowledgedChangeIdsProvider: @escaping () -> [UUID] = { [] },
+    diagnosticsNotifications: NotificationCenter = .default)
   {
     self.teamStore = teamStore
     self.competitionStore = competitionStore
@@ -49,6 +51,7 @@ final class AggregateSyncCoordinator {
     self.auth = auth
     self.client = client
     self.builder = builder
+    self.diagnosticsNotifications = diagnosticsNotifications
     self.acknowledgedChangeIdsProvider = acknowledgedChangeIdsProvider
   }
 
@@ -116,12 +119,12 @@ final class AggregateSyncCoordinator {
       try await self.competitionStore.refreshFromRemote()
       try await self.venueStore.refreshFromRemote()
       try await self.scheduleStore.refreshFromRemote()
-      self.lastSupabaseRefresh = Date()
+      self.lastRemoteRefresh = Date()
       triggerSnapshotRefresh()
       sendManualStatusUpdate()
     } catch {
-      NotificationCenter.default.post(name: .syncNonrecoverableError, object: nil, userInfo: [
-        "error": error.localizedDescription,
+      self.diagnosticsNotifications.post(name: .syncNonrecoverableError, object: nil, userInfo: [
+        "error": "Your library couldn’t refresh. Try again when you’re online.",
         "context": "ios.aggregate.manualSync",
       ])
     }
@@ -184,7 +187,7 @@ extension AggregateSyncCoordinator {
     self.lastAcknowledgedChangeIds = ackIds
     let settings = AggregateSnapshotPayload.Settings(
       connectivityStatus: self.client.reachabilityStatus(),
-      lastSuccessfulSupabaseSync: self.lastSupabaseRefresh,
+      lastSuccessfulSupabaseSync: self.lastRemoteRefresh,
       requiresBackfill: ackIds.isEmpty == false || self.lastSnapshotChunkCount > 1)
 
     // Build bounded history summaries (last 90 days or up to 100 items)
@@ -236,6 +239,10 @@ extension AggregateSyncCoordinator {
   }
 
   private func handleManualSyncRequest(_ request: ManualSyncRequestMessage) async {
+    if request.reason == .connectivity {
+      self.requestSnapshotRefresh()
+      return
+    }
     await self.manualSync(reason: request.reason)
   }
 }

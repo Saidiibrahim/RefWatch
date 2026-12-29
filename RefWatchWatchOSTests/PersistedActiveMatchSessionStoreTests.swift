@@ -6,11 +6,43 @@ import RefWatchCore
 @MainActor
 struct PersistedActiveMatchSessionStoreTests {
   @Test
+  func load_whenUpgradingAnUnfinishedMatch_migratesLegacyDefaultsToTheRecoveryFile() throws {
+    let suiteName = "RefWatch.WatchTests.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suiteName))
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suiteName, isDirectory: true)
+    defer {
+      defaults.removePersistentDomain(forName: suiteName)
+      try? FileManager.default.removeItem(at: directory)
+    }
+    let store = PersistedActiveMatchSessionStore(suiteName: suiteName, directory: directory)
+    let match = MatchViewModel(history: InMemoryHistoryStore(), activeMatchSessionStore: store)
+    match.createMatch()
+    match.startMatch()
+    let original = try #require(try store.load())
+    var legacy = try #require(
+      JSONSerialization.jsonObject(with: JSONEncoder().encode(original)) as? [String: Any])
+    legacy["schemaVersion"] = 3
+    legacy.removeValue(forKey: "pendingCompletion")
+    legacy.removeValue(forKey: "completedMatchOwnerID")
+    try store.clear()
+    let legacyKey = "active_match_session_snapshot_v1"
+    defaults.set(try JSONSerialization.data(withJSONObject: legacy), forKey: legacyKey)
+
+    let reloaded = PersistedActiveMatchSessionStore(suiteName: suiteName, directory: directory)
+    let restored = try #require(try reloaded.load())
+    #expect(restored.match.id == original.match.id)
+    #expect(restored.pendingCompletion == nil)
+    #expect(defaults.data(forKey: legacyKey) == nil)
+    #expect(try reloaded.load()?.match.id == restored.match.id)
+  }
+
+  @Test
   func restorePersistedSession_whenHalftimeCueWasAlreadyRequested_doesNotReplayCue() throws {
     let suiteName = "RefWatch.WatchTests.\(UUID().uuidString)"
-    let store = PersistedActiveMatchSessionStore(suiteName: suiteName)
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suiteName, isDirectory: true)
+    let store = PersistedActiveMatchSessionStore(suiteName: suiteName, directory: directory)
     defer {
-      try? store.clear()
+      try? FileManager.default.removeItem(at: directory)
       UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName)
     }
 

@@ -219,26 +219,10 @@ final class IOSHealthKitWorkoutTracker: NSObject, WorkoutSessionTracking {
       self.activeSessions.removeValue(forKey: id)
       return model
     } else {
-      // For sessions without any builder, create a simple workout manually
+      // Without a builder only the elapsed time is available.
       var model = managed.model
       model.complete(at: date)
-
-      // Create a basic workout for legacy sessions
-      let workout = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<HKWorkout, Error>) in
-        let workoutActivityType: HKWorkoutActivityType
-        do {
-          workoutActivityType = try self.makeWorkoutConfiguration(for: model.kind).activityType
-        } catch {
-          workoutActivityType = .other
-        }
-        let workout = HKWorkout(
-          activityType: workoutActivityType,
-          start: model.startedAt,
-          end: date)
-        continuation.resume(returning: workout)
-      }
-
-      self.updateSummaryLegacy(&model, using: workout)
+      model.summary.duration = date.timeIntervalSince(model.startedAt)
       self.activeSessions.removeValue(forKey: id)
       if let session = managed.session {
         self.sessionLookup.removeValue(forKey: ObjectIdentifier(session))
@@ -296,17 +280,6 @@ final class IOSHealthKitWorkoutTracker: NSObject, WorkoutSessionTracking {
         }
       }
     }
-  }
-
-  private func updateSummaryLegacy(_ session: inout WorkoutSession, using workout: HKWorkout) {
-    session.summary.duration = workout.endDate.timeIntervalSince(workout.startDate)
-    if let distance = workout.totalDistance?.doubleValue(for: HKUnit.meter()) {
-      session.summary.totalDistance = distance
-    }
-    if let energy = workout.totalEnergyBurned?.doubleValue(for: HKUnit.kilocalorie()) {
-      session.summary.activeEnergy = energy
-    }
-    // Note: Heart rate data would require separate HealthKit queries for legacy sessions
   }
 
   private func updateSummary(_ session: inout WorkoutSession, with metrics: WorkoutLiveMetrics) {

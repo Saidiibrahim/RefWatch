@@ -1,0 +1,86 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "refwatch-api-development",
+  "main": "src/index.ts",
+  "minify": true,
+  "compatibility_date": "2026-12-29",
+  "compatibility_flags": [
+    "nodejs_compat"
+  ],
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 0.1,
+    "traces": {
+      "enabled": false
+    },
+    "logs": {
+      "enabled": true,
+      "invocation_logs": false,
+      "head_sampling_rate": 1
+    }
+  },
+  "placement": {
+    "mode": "smart"
+  },
+  "version_metadata": {
+    "binding": "CF_VERSION_METADATA"
+  },
+  "vars": {
+    "REFWATCH_ENV": "development",
+    "WORKOS_CLIENT_ID": "",
+    "WORKOS_ISSUER": "",
+    "WRITE_MODE": "disabled",
+    "WORKOS_EVENTS_MODE": "disabled"
+  },
+  "env": {
+    "staging": {
+      "name": "refwatch-api-workos-staging",
+      "version_metadata": {
+        "binding": "CF_VERSION_METADATA"
+      },
+      "vars": {
+        "REFWATCH_ENV": "staging",
+        "WORKOS_CLIENT_ID": "",
+        "WORKOS_ISSUER": "",
+        "WRITE_MODE": "disabled",
+        "WORKOS_EVENTS_MODE": "disabled",
+        "EXPECTED_DATABASE_BRANCH_ID": "",
+        "EXPECTED_DATABASE_MARKER": "",
+        "EXPECTED_DATABASE_ROLE_ID": ""
+      },
+      "workers_dev": true,
+      "preview_urls": false
+    },
+    "production": {
+      "name": "refwatch-api",
+      "workers_dev": false,
+      "preview_urls": false,
+      "version_metadata": {
+        "binding": "CF_VERSION_METADATA"
+      },
+      "vars": {
+        "REFWATCH_ENV": "production",
+        "EXPECTED_DATABASE_BRANCH_ID": "",
+        "EXPECTED_DATABASE_MARKER": "",
+        "EXPECTED_DATABASE_ROLE_ID": "",
+        "WORKOS_CLIENT_ID": "",
+        "WORKOS_ISSUER": "",
+        "WRITE_MODE": "disabled",
+        "WORKOS_EVENTS_MODE": "disabled"
+      },
+      "secrets": {
+        "required": [
+          "WORKOS_WEBHOOK_SECRET"
+        ]
+      }
+    }
+  },
+  "workers_dev": false,
+  "preview_urls": false,
+  "secrets": {
+    "required": [
+      "WORKOS_WEBHOOK_SECRET",
+      "OPENAI_API_KEY"
+    ]
+  }
+}

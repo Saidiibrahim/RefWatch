@@ -70,17 +70,15 @@ public final class WorkoutSessionTrackerStub: WorkoutSessionTracking {
   }
 
   public func liveMetricsStream() -> AsyncStream<WorkoutLiveMetrics> {
-    AsyncStream { continuation in
-      let token = UUID()
-      Task { @MainActor in
-        self.registerContinuation(token: token, continuation: continuation)
-      }
-      continuation.onTermination = { @Sendable _ in
-        Task { @MainActor in
-          self.removeContinuation(token: token)
-        }
+    let token = UUID()
+    let (stream, continuation) = AsyncStream<WorkoutLiveMetrics>.makeStream()
+    liveMetricsContinuations[token] = continuation
+    continuation.onTermination = { @Sendable [weak self] _ in
+      Task { @MainActor [weak self] in
+        self?.liveMetricsContinuations.removeValue(forKey: token)
       }
     }
+    return stream
   }
 
   public func sendLiveMetrics(_ metrics: WorkoutLiveMetrics) async {
@@ -94,17 +92,6 @@ public final class WorkoutSessionTrackerStub: WorkoutSessionTracking {
       continuation.finish()
     }
     liveMetricsContinuations.removeAll()
-  }
-
-  private func registerContinuation(
-    token: UUID,
-    continuation: AsyncStream<WorkoutLiveMetrics>.Continuation
-  ) {
-    liveMetricsContinuations[token] = continuation
-  }
-
-  private func removeContinuation(token: UUID) {
-    liveMetricsContinuations.removeValue(forKey: token)
   }
 }
 

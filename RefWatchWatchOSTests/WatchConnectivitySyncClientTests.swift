@@ -1,81 +1,96 @@
 import Foundation
 import RefWatchCore
 import Testing
+import WatchConnectivity
 @testable import RefWatch_Watch_App
 
-final class MockWCSession: WCSessioning {
-  var isReachable: Bool
-  var sendShouldError: Bool
-  private(set) var transferred: [[String: Any]] = []
+private final class MockWCSession: WCSessioning {
+  var isReachable = false
+  var canTransferFiles = false
+  var outstandingCompletedMatches: Set<WatchMatchDelivery.Key> = []
   var delegate: WCSessionDelegate?
   var receivedApplicationContext: [String: Any] = [:]
-
-  init(isReachable: Bool, sendShouldError: Bool) {
-    self.isReachable = isReachable
-    self.sendShouldError = sendShouldError
-  }
+  private(set) var fileTransfers: [(URL, WatchMatchDelivery.Key)] = []
 
   func activate() {}
+  func sendMessage(_ message: [String: Any], errorHandler: @escaping (Error) -> Void) {}
+  func transferUserInfo(_ userInfo: [String: Any]) {}
 
-  func sendMessage(_ message: [String: Any], errorHandler: @escaping (Error) -> Void) {
-    if self.sendShouldError {
-      errorHandler(NSError(domain: "test", code: -1))
-    }
-  }
-
-  func transferUserInfo(_ userInfo: [String: Any]) {
-    self.transferred.append(userInfo)
+  func transferCompletedMatch(_ url: URL, key: WatchMatchDelivery.Key) {
+    self.fileTransfers.append((url, key))
+    self.outstandingCompletedMatches.insert(key)
   }
 }
 
+@MainActor
 struct WatchConnectivitySyncClientTests {
   @Test
-  func sendMessage_error_fallsBackTo_transferUserInfo_andPostsDiagnostic() async throws {
-    let mock = MockWCSession(isReachable: true, sendShouldError: true)
-    let client = WatchConnectivitySyncClient(session: mock)
+  func flushCompletedMatches_whenRelaunchedRetriesUntilTheExactSaveReceipt() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let ownerID = UUID()
+    let firstSession = MockWCSession()
+    firstSession.receivedApplicationContext = [WatchMatchDelivery.ownerContextKey: ownerID.uuidString]
+    let initialClient = WatchConnectivitySyncClient(
+      session: firstSession,
+      completedMatches: WatchMatchOutbox(directory: directory))
+    let result = CompletedMatch(match: Match(), events: [], ownerId: ownerID.uuidString)
+    let key = try #require(WatchMatchDelivery.Key(snapshot: result))
 
-    var observed = false
-    let token = NotificationCenter.default.addObserver(
-      forName: .syncFallbackOccurred,
-      object: nil,
-      queue: .main)
-    { _ in
-      observed = true
-    }
-    defer { NotificationCenter.default.removeObserver(token) }
+    try initialClient.sendCompletedMatch(result)
+    var replay = result
+    replay.match.homeScore += 1
+    try initialClient.sendCompletedMatch(replay)
+    #expect(firstSession.fileTransfers.isEmpty)
 
-    let match = Match(homeTeam: "H", awayTeam: "A")
-    let snap = CompletedMatch(match: match, events: [])
-    client.sendCompletedMatch(snap)
-    // Allow async error handler to run
-    try await Task.sleep(nanoseconds: 50_000_000)
+    let relaunchedSession = MockWCSession()
+    relaunchedSession.canTransferFiles = true
+    relaunchedSession.receivedApplicationContext = firstSession.receivedApplicationContext
+    let relaunched = WatchConnectivitySyncClient(
+      session: relaunchedSession,
+      completedMatches: WatchMatchOutbox(directory: directory))
+    #expect(relaunchedSession.fileTransfers.map(\.1) == [key])
+    let firstFile = try #require(relaunchedSession.fileTransfers.first?.0)
+    let loaded = try WatchMatchDelivery.decode(Data(contentsOf: firstFile))
+    #expect(loaded.id == result.id)
+    #expect(loaded.ownerId == result.ownerId)
+    #expect(loaded.match.homeScore == result.match.homeScore)
+    relaunched.flushCompletedMatches()
+    #expect(relaunchedSession.fileTransfers.count == 1)
 
-    #expect(mock.transferred.count == 1)
-    #expect(observed == true)
+    // The system delivery finished, but the phone's application receipt was lost.
+    relaunchedSession.outstandingCompletedMatches.remove(key)
+    relaunched.acknowledgeCompletedMatch(.init(ownerID: UUID(), matchID: key.matchID))
+    relaunched.flushCompletedMatches()
+    #expect(relaunchedSession.fileTransfers.map(\.1) == [key, key])
+
+    relaunched.acknowledgeCompletedMatch(key)
+    relaunched.acknowledgeCompletedMatch(key)
+    relaunchedSession.outstandingCompletedMatches.remove(key)
+    relaunched.flushCompletedMatches()
+    #expect(relaunchedSession.fileTransfers.count == 2)
+    #expect(!FileManager.default.fileExists(atPath: firstFile.path))
   }
 
   @Test
-  func sendMessage_success_doesNotFallbackOrTransferUserInfo() async throws {
-    let mock = MockWCSession(isReachable: true, sendShouldError: false)
-    let client = WatchConnectivitySyncClient(session: mock)
+  func sendCompletedMatch_whenAccountChanges_keepsTheOriginalOwnersFile() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let owner = UUID()
+    let other = UUID()
+    let session = MockWCSession()
+    session.canTransferFiles = true
+    session.receivedApplicationContext = [WatchMatchDelivery.ownerContextKey: other.uuidString]
+    let store = WatchMatchOutbox(directory: directory)
+    let client = WatchConnectivitySyncClient(session: session, completedMatches: store)
 
-    var observed = false
-    let token = NotificationCenter.default.addObserver(
-      forName: .syncFallbackOccurred,
-      object: nil,
-      queue: .main)
-    { _ in
-      observed = true
-    }
-    defer { NotificationCenter.default.removeObserver(token) }
-
-    let match = Match(homeTeam: "H", awayTeam: "A")
-    let snap = CompletedMatch(match: match, events: [])
-    client.sendCompletedMatch(snap)
-    // Allow any async callbacks to fire
-    try await Task.sleep(nanoseconds: 50_000_000)
-
-    #expect(mock.transferred.isEmpty)
-    #expect(observed == false)
+    try client.sendCompletedMatch(CompletedMatch(match: Match(), events: []))
+    try client.sendCompletedMatch(CompletedMatch(match: Match(), events: [], ownerId: owner.uuidString))
+    #expect(session.fileTransfers.isEmpty)
+    #expect(try store.pending(for: owner).count == 1)
+    #expect(try store.pending(for: other).isEmpty)
+    session.receivedApplicationContext = [WatchMatchDelivery.ownerContextKey: owner.uuidString]
+    client.flushCompletedMatches()
+    #expect(session.fileTransfers.map(\.1.ownerID) == [owner])
   }
 }

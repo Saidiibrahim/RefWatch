@@ -10,7 +10,6 @@ import RefWatchCore
 
 struct PenaltyFirstKickerView: View {
     let matchViewModel: MatchViewModel
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.theme) private var theme
     @State private var isSubmitting = false
     @State private var showError = false
@@ -46,9 +45,7 @@ struct PenaltyFirstKickerView: View {
             guard !isSubmitting else { return }
             isSubmitting = true
             let ok = matchViewModel.startPenalties(withFirstKicker: side)
-            if ok {
-                dismiss()
-            } else {
+            if !ok {
                 isSubmitting = false
                 showError = true
             }
@@ -65,6 +62,7 @@ struct PenaltyFirstKickerView: View {
         }
         .buttonStyle(.plain)
         .disabled(isSubmitting)
+        .accessibilityIdentifier(side == .home ? "firstKickerHomeBtn" : "firstKickerAwayBtn")
     }
 }
 
