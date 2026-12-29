@@ -38,6 +38,14 @@ Acceptance requires a version conflict to survive restart and manual sync withou
 
 Independent review confirmed the durable delete and conflict handling. The privacy follow-up required the summary list and detail to check the exact presentation session, even if navigation remains mounted. Both now check the session before rendering, and the detail clears an open exporter when that session changes.
 
+## Edits during upload, 29 December 2026
+
+During [PR 37](https://github.com/Saidiibrahim/RefWatch/pull/37), `ios_auth_review` found that a phone awaiting an upload receipt could skip a newer edit from another device. The [regression test](../../../../../RefWatchiOSTests/BackendCollectionCursorTests.swift) holds the receipt, returns the edit and a second match 16 minutes later, then releases the receipt. Before the fix, the 15-minute overlap left the next request one minute past the edit.
+
+The phone now remembers the earliest newer edit it deferred for a pending upload. After the receipt arrives, the next incremental pull applies that edit without a relaunch or another upload. The cursor then advances to the newest match. A saved recovery copy retains its draft and pending upload without blocking progress. A remote deletion still takes effect immediately. This protects edits the phone has already seen in a response.
+
+The [deletion adapter test](../../../../../RefWatchiOSTests/BackendAPIClientTests.swift) also verified the existing behavior for a lost acknowledgement. The match service accepts the API's exact `404 not_found` response. An unfamiliar 404 or a 503 still reaches the retry queue.
+
 ## Final checks, 29 December 2026
 
 The complete phone suite includes [owner and draft recovery](../../../../../RefWatchiOSTests/BackendCollectionCursorTests.swift), [in-flight writes](../../../../../RefWatchiOSTests/CollectionWriteSafetyTests.swift), [queue error handling](../../../../../RefWatchiOSTests/CollectionSyncQueueTests.swift) and [Watch inbox replay](../../../../../RefWatchiOSTests/IOSWatchMatchInboxTests.swift). It exercises recovery export without changing the draft, a delete after a lost acknowledgement, another owner opening the store, an edit during upload, a replacement during deletion and a late receipt after signing out. On a failed save, a local removal and its pending intent roll back together. A pending fixture with a missing reference can retry after the library upload. Other permanent denials wait for a correction or manual retry.

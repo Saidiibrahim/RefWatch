@@ -48,6 +48,16 @@ On Xcode 27.3, the Watch and widget each had the expected group in the built `In
 
 The setup script accepted valid identifiers, preserved the previous file on cancellation or invalid input, and replaced it atomically on confirmation. [Upgrade guidance](../../../../references/getting-started/installation.md) covers existing installations. These checks do not establish access to signed physical-device containers.
 
+## Pull request checks
+
+[PR 37](https://github.com/Saidiibrahim/RefWatch/pull/37) records the final GitHub checks and simulator results. These runs repeat the suites above. The original 652 checks are a snapshot of their listed revisions.
+
+- At `31548a3`, a clean `npm ci` and `npm run check` passed 206 tests on Node 26.13.1 and PostgreSQL 18.7. They included 83 unit, 21 database, 31 mounted route, 32 Node HTTP and 39 workerd HTTP cases. The [two new webhook cases](../../../../../api/test/writeGate.test.ts) send signed fixtures with lifecycle delivery enabled. Omitting either the application client ID or the issuer returns `503 service_unavailable`, `Retry-After: 300` and `Cache-Control: no-store` without opening the database. The [match ingestion test](../../../../../api/integration/routes.local.database.test.ts) confirms a body one byte over the shared 2 MiB sync limit returns 413.
+- The Watch sources at `91597d5` passed 128 tests on the Series 9 (45 mm) simulator with watchOS 27.0, including the new shared App Group check. The Swift packages at `f7f7ba4` passed 138 match and seven workout tests. The [penalties test](../../../../../RefWatchiOSUITests/MatchFlowParityUITests.swift) now scrolls to the native switch and verifies Extra Time stays off. It passed on an iPhone 15 Pro Max simulator with iOS 27.0.
+- The [delayed receipt regression](match-integrity.md#edits-during-upload-29-december-2026) failed on the previous sync code. All 48 focused API client, cursor, collection write and queue tests passed on an iPhone 15 Pro Max simulator with the implementation in `aee8b73`. Only test helper visibility changed between this run and the commit. None of these simulator runs used an ignored signing file or skipped tests.
+
+`match_reliability` reviewed the native switch change. `ios_auth_review` and `project_docs` checked replay during upload and the separate recovery path. `serving_review` verified the WorkOS error mapping, the existing upload limit and migrations 0018–0022. `watch_integrity_review` traced the Watch completion through durable phone receipt. Actual device transport and managed recovery remain release checks.
+
 ## UI evidence
 
 These images show the app on simulators using no personal data. AuthKit passwords, account addresses, verification codes and provider screens are excluded.
