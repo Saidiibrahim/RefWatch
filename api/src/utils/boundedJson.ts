@@ -18,6 +18,7 @@ export async function readBoundedJson(source: Request | Response, limit: number)
 
 export async function readBoundedBody(source: Request | Response, limit: number): Promise<Uint8Array<ArrayBuffer> | null> {
   if (!source.body) return null;
+  // Content-Length allows early rejection. Count actual bytes below even when the header is missing or inaccurate.
   const declaredLength = Number(source.headers.get("content-length"));
   if (declaredLength > limit) {
     await source.body.cancel().catch(() => undefined);
