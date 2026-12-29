@@ -8,7 +8,7 @@ import { getRequestListener } from "@hono/node-server";
 import { Miniflare, type WorkerOptions } from "miniflare";
 import {
   assertLocalDatabaseURL, interceptedFetch, runtimeDatabaseUser, type LocalHost, type LocalHostOptions,
-} from "./contracts";
+} from "./contracts.ts";
 
 export const workerDatabaseTarget = {
   marker: "refwatch:local-contract:branch",
@@ -18,6 +18,7 @@ export const workerDatabaseTarget = {
 } as const;
 
 interface WorkerHostOptions extends LocalHostOptions {
+  runtimePassword?: string;
   expectedMarker?: string;
   expectedBranchId?: string;
   expectedRoleId?: string;
@@ -65,8 +66,8 @@ let bundledWorker: ReturnType<typeof buildWorker> | undefined;
 export async function startWorkerHost(options: WorkerHostOptions): Promise<LocalHost> {
   const database = assertLocalDatabaseURL(options.databaseURL);
   database.username = runtimeDatabaseUser;
-  // The emulator requires a password field. The disposable local cluster uses trust auth.
-  database.password = "local-contract-only";
+  // The interactive pilot uses SCRAM. Short, synthetic contract tests use trust.
+  database.password = options.runtimePassword ?? "local-contract-only";
   const { config, contents } = await (bundledWorker ??= buildWorker());
   let miniflare: Miniflare | undefined;
   let closing: Promise<void> | undefined;
@@ -116,7 +117,7 @@ export async function startWorkerHost(options: WorkerHostOptions): Promise<Local
         dev: {
           // Use the actual Worker socket so disconnects do not depend on Miniflare's router.
           unsafeDirectSockets: [{ host: "127.0.0.1", port: 0, proxy: false }],
-          // JWKS and AI fixtures use the same Fetch callback as Node. No real outbound HTTP.
+          // Tests use synthetic fixtures. Only the explicit pilot permits a public JWKS fetch.
           outboundService: {
             type: "node-handler",
             handler: getRequestListener((request) => {

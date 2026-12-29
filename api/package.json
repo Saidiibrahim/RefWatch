@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev --local --env staging --ip 127.0.0.1",
+    "dev:pilot": "bash scripts/run-local-route-matrix.sh pilot",
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.shared.json && node scripts/check-runtime-boundary.mjs",
     "test": "vitest run",
     "test:db": "bash scripts/run-local-route-matrix.sh database",

@@ -4,7 +4,13 @@ set -euo pipefail
 mode="${1:-routes}"
 case "$mode" in
   database|routes|node|worker) ;;
-  *) echo 'Expected database, routes, node or worker' >&2; exit 2 ;;
+  pilot)
+    [[ -f .pilot.local.json && ! -L .pilot.local.json ]] || {
+      echo 'Configure the sandbox identity in api/.pilot.local.json. See api/README.md.' >&2
+      exit 2
+    }
+    ;;
+  *) echo 'Expected database, routes, node, worker or pilot' >&2; exit 2 ;;
 esac
 # Local test sessions never inherit provider endpoints or operator credentials.
 unset PGHOST PGHOSTADDR PGPORT PGSERVICE PGSERVICEFILE PGDATABASE PGUSER PGPASSWORD PGPASSFILE PGOPTIONS DATABASE_URL
@@ -24,14 +30,22 @@ workspace=$(mktemp -d "${TMPDIR:-/tmp}/refwatch-local-routes.XXXXXX")
 data_directory="$workspace/postgres"
 log_file="$workspace/postgres.log"
 port=""
+pilot_pid=""
 
 cleanup() {
+  if [[ -n "$pilot_pid" ]]; then
+    kill "$pilot_pid" 2>/dev/null || true
+    wait "$pilot_pid" 2>/dev/null || true
+  fi
   if [[ -d "$data_directory" ]]; then
     pg_ctl -D "$data_directory" -m immediate -w stop >/dev/null 2>&1 || true
   fi
   rm -rf "$workspace"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 for _ in {1..20}; do
   candidate=$((49152 + RANDOM % 15000))
@@ -45,13 +59,29 @@ if [[ -z "$port" ]]; then
   exit 1
 fi
 
-initdb -D "$data_directory" -U postgres -A trust --no-locale -E UTF8 >/dev/null
+auth=(-A trust)
+if [[ "$mode" == pilot ]]; then
+  PGPASSWORD=$(node -p 'require("node:crypto").randomBytes(32).toString("hex")')
+  export PGPASSWORD
+  printf '%s\n' "$PGPASSWORD" > "$workspace/password"
+  auth=(-A scram-sha-256 --pwfile="$workspace/password")
+fi
+initdb -D "$data_directory" -U postgres "${auth[@]}" --no-locale -E UTF8 >/dev/null
+if [[ "$mode" == pilot ]]; then unlink "$workspace/password"; fi
 pg_ctl -D "$data_directory" -l "$log_file" \
-  -o "-h 127.0.0.1 -p $port -F" -w start >/dev/null
+  -o "-h 127.0.0.1 -k '' -p $port -F" -w start >/dev/null
 createdb -h 127.0.0.1 -p "$port" -U postgres refwatch_local_routes
 
 database_url="postgresql://postgres@127.0.0.1:${port}/refwatch_local_routes?sslmode=disable"
 DATABASE_URL="$database_url" ./node_modules/.bin/drizzle-kit migrate --config drizzle.config.ts
+if [[ "$mode" == pilot ]]; then
+  REFWATCH_ALLOW_LOCAL_ROUTE_TESTS=1 REFWATCH_LOCAL_ROUTE_DATABASE_URL="$database_url" \
+    node integration/pilot.ts "${@:2}" &
+  pilot_pid=$!
+  wait "$pilot_pid"
+  pilot_pid=""
+  exit 0
+fi
 REFWATCH_CONTRACT_HOST="$mode" REFWATCH_ALLOW_LOCAL_ROUTE_TESTS=1 \
 REFWATCH_LOCAL_ROUTE_DATABASE_URL="$database_url" \
   ./node_modules/.bin/vitest run --config vitest.local-routes.config.ts

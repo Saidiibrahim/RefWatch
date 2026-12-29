@@ -24,6 +24,23 @@ npm run check
 
 Run `npm run test:contracts:node` or `npm run test:contracts:worker` to isolate a host. The [CI workflow](../.github/workflows/api.yml) also reruns Node after removing the Worker packages. `npm run dev` starts a local, closed Worker. To smoke-test routing, call `GET /health`. A bare checkout has no database or secret bindings and returns `503` for readiness. Run `npm run types:generate` when binding names change.
 
+## Sign in with the sandbox account
+
+For interactive development, `npm run dev:pilot -- --ios` starts the bundled Worker and a **disposable local database**. It installs a Debug build with a separate bundle ID on the selected iPhone simulator. Open Device Hub to see that simulator. Leave the command running. Sign in using the verified sandbox email and password, then sign out in Settings when done. Ctrl+C closes that app and discards the database. A new run creates a new account store, so do not use this for real matches.
+
+On this development Mac the helper already has a local configuration. For a new workstation, follow [installation](../docs/references/getting-started/installation.md), install dependencies as above and create a private, ignored `api/.pilot.local.json` with just the following fields.
+
+| Field | Source |
+| --- | --- |
+| `sandbox` | Boolean `true`. Verify the WorkOS project and sandbox first. The ID format cannot distinguish production. |
+| `client` and `issuer` | The public native application ID and the exact default issuer from that sandbox. |
+| `subject` | The single verified test user's WorkOS user ID. |
+| `simulatorId` | A dedicated available iPhone simulator UUID from `xcrun simctl list devices available`. Optional for API-only use. |
+
+Use `npm run dev:pilot` for the loopback URL alone. Keep the password in Keychain. Never put passwords, API keys, tokens, personal addresses or database URLs in the file. The app receives the temporary URL only at launch. The Worker permits one external GET destination, the configured client's public WorkOS signing keys. This exercises actual AuthKit sign-in and the local API. WorkOS lifecycle events, Hyperdrive transport and the AI upstream require separate checks. The helper never points a webhook at your Mac.
+
+If setup fails, check the reported phase, local PostgreSQL binaries, sandbox settings and simulator availability. Build the Debug scheme in Xcode to see any compile diagnostics. Close the test app after an interrupted run. A closed public deployment intentionally cannot replace this local setup.
+
 ## How access works
 
 The native iPhone app uses [AuthKit with PKCE](https://workos.com/docs/sdks/ios). A verified session identifies a WorkOS subject. The activated database maps it to one internal UUID. No endpoint creates a user implicitly. All product writes recheck the owner under a transaction lock. The iPhone and Worker must agree on the public application client and exact issuer.
