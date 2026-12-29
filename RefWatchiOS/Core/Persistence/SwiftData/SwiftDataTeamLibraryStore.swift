@@ -12,7 +12,7 @@ import RefWatchCore
 import SwiftData
 
 @MainActor
-final class SwiftDataTeamLibraryStore: TeamLibraryStoring, TeamLibraryMetadataPersisting {
+final class SwiftDataTeamLibraryStore: TeamLibraryStoring {
   private let container: ModelContainer
   let context: ModelContext
   private let auth: AuthenticationProviding
@@ -140,13 +140,6 @@ final class SwiftDataTeamLibraryStore: TeamLibraryStoring, TeamLibraryMetadataPe
       team.officials.removeAll { $0.id == official.id }
     }
     self.context.delete(official)
-    try self.context.save()
-    self.publishChanges()
-  }
-
-  func persistMetadataChanges(for team: TeamRecord) throws {
-    _ = try self.requireSignedIn(operation: "persist team metadata")
-    // Metadata adjustments do not require additional mutations; simply saving commits changes.
     try self.context.save()
     self.publishChanges()
   }

@@ -6,6 +6,32 @@ import XCTest
 final class BackendAPIClientTests: XCTestCase {
   private let environment = BackendEnvironment(
     baseURL: URL(string: "https://api.refwatch.test")!, workOSClientId: "client_UnitTest")
+
+  func testCollectionUpload_whenReceiptNamesAnotherOwnerOrRow_rejectsIt() async throws {
+    let id = UUID()
+    let owner = UUID()
+    for (received, account) in [(UUID(), owner), (id, UUID()), (id, owner)] {
+      let body = try JSONSerialization.data(withJSONObject: [
+        "id": received.uuidString, "owner_id": account.uuidString, "name": "Training pitch",
+        "created_at": "2026-12-28T00:00:00.000Z", "updated_at": "2026-12-29T00:00:00.000Z",
+      ])
+      let client = BackendAPIClient(
+        baseURL: environment.baseURL,
+        tokenProvider: SessionTokenStub(token: "fixture"),
+        transport: BackendTransportSpy(status: 200, body: body))
+      let api = BackendVenueRepositoryAPI(client: client)
+      do {
+        _ = try await api.syncVenue(.init(
+          id: id, ownerId: owner, name: "Training pitch", city: nil, country: nil, latitude: nil, longitude: nil))
+        XCTAssertEqual(received, id)
+        XCTAssertEqual(account, owner)
+      } catch {
+        XCTAssertEqual(error as? BackendAPIError, .invalidResponse)
+        XCTAssertTrue(received != id || account != owner)
+      }
+    }
+  }
+
   func testSend_whenAuthenticated_attachesBearerTokenAndDecodesResponse() async throws {
     let transport = BackendTransportSpy(
       status: 200,

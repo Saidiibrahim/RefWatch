@@ -1,441 +1,124 @@
-//
-//  BackendTeamLibraryRepository.swift
-//  RefWatchiOS
-//
-//  Wraps the SwiftData team store with remote sync behaviour. Local changes
-//  remain immediately available while the repository coordinates background
-//  pushes and periodic pulls using the RefWatch API.
-//
-
 import Combine
 import Foundation
-import OSLog
 import RefWatchCore
 import SwiftData
 
 @MainActor
-final class BackendTeamLibraryRepository: TeamLibraryStoring, TeamLibraryReferenceImporting {
+final class BackendTeamLibraryRepository: TeamLibraryStoring {
   private let store: SwiftDataTeamLibraryStore
-  private let api: TeamRemoteServing
-  private let authStateProvider: AuthStateProviding
-  private let backlog: TeamLibrarySyncBacklogStoring
-  private let metadataPersistor: TeamLibraryMetadataPersisting
-  private let log = AppLog.backend
   private let dateProvider: () -> Date
-  private let diagnosticsNotifications: NotificationCenter
-
-  private var authCancellable: AnyCancellable?
-  private var ownerUUID: UUID?
-  private var pendingPushes: Set<UUID> = []
-  private var pendingDeletions: Set<UUID>
-  private var processingTask: Task<Void, Never>?
-  private var remoteCursor: Date? = BackendQuery.initialCollectionSyncFloor
-
-  var changesPublisher: AnyPublisher<[TeamRecord], Never> {
-    self.store.changesPublisher
-  }
+  private let sync: CollectionSyncQueue<TeamRecord>
 
   init(
     store: SwiftDataTeamLibraryStore,
     authStateProvider: AuthStateProviding,
     api: TeamRemoteServing,
-    backlog: TeamLibrarySyncBacklogStoring,
-    metadataPersistor: TeamLibraryMetadataPersisting? = nil,
     diagnosticsNotifications: NotificationCenter = .default,
     dateProvider: @escaping () -> Date = Date.init)
   {
     self.store = store
-    self.authStateProvider = authStateProvider
-    self.api = api
-    self.backlog = backlog
-    self.metadataPersistor = metadataPersistor ?? store
     self.dateProvider = dateProvider
-    self.diagnosticsNotifications = diagnosticsNotifications
-    self.pendingDeletions = backlog.loadPendingDeletionIDs()
-    publishSyncStatus()
-
-    if let userId = authStateProvider.currentUserId,
-       let uuid = UUID(uuidString: userId)
-    {
-      self.ownerUUID = uuid
-    }
-
-    self.authCancellable = authStateProvider.statePublisher
-      .receive(on: DispatchQueue.main)
-      .sink { [weak self] state in
-        Task { @MainActor in
-          await self?.handleAuthState(state)
-        }
-      }
-
-    if self.ownerUUID != nil {
-      scheduleInitialSync()
-    }
+    sync = CollectionSyncQueue(
+      store: CollectionSyncStore(
+        component: "team_library", context: store.context,
+        find: store.fetchTeam(id:), publish: store.publishChanges),
+      auth: authStateProvider, notifications: diagnosticsNotifications, dateProvider: dateProvider)
+    sync.start(
+      upload: { [weak self] record, owner in
+        guard let self else { throw CancellationError() }
+        let bundle = self.makeBundleRequest(for: record, ownerUUID: owner)
+        return try await api.syncTeamBundle(bundle).updatedAt
+      },
+      delete: { id in try await api.deleteTeam(teamId: id) },
+      pull: { [weak self] owner, cursor in
+        let rows = try await api.fetchTeams(ownerId: owner, updatedAfter: cursor)
+        try self?.merge(rows, owner: owner)
+      })
   }
 
-  deinit {
-    authCancellable?.cancel()
-    processingTask?.cancel()
+  func refreshFromRemote() async throws {
+    try await sync.refresh()
   }
 
-  // MARK: - TeamLibraryStoring
+  var changesPublisher: AnyPublisher<[TeamRecord], Never> { store.changesPublisher }
 
-  func loadAllTeams() throws -> [TeamRecord] { try self.store.loadAllTeams() }
-
-  func searchTeams(query: String) throws -> [TeamRecord] { try self.store.searchTeams(query: query) }
+  func loadAllTeams() throws -> [TeamRecord] { try store.loadAllTeams() }
+  func searchTeams(query: String) throws -> [TeamRecord] { try store.searchTeams(query: query) }
 
   func createTeam(name: String, shortName: String?, division: String?) throws -> TeamRecord {
-    let team = try store.createTeam(name: name, shortName: shortName, division: division)
-    applyOwnerIdentityIfNeeded(to: team)
-    try self.metadataPersistor.persistMetadataChanges(for: team)
-    enqueuePush(for: team.id)
+    _ = try sync.requireOwner()
+    let team = try sync.localChange { try store.createTeam(name: name, shortName: shortName, division: division) }
+    sync.didSave(team.id)
     return team
   }
 
   func updateTeam(_ team: TeamRecord) throws {
-    try self.store.updateTeam(team)
-    applyOwnerIdentityIfNeeded(to: team)
-    enqueuePush(for: team.id)
+    try sync.check(team)
+    try sync.localChange { try store.updateTeam(team) }
+    sync.didSave(team.id)
   }
 
   func deleteTeam(_ team: TeamRecord) throws {
-    let teamId = team.id
-    try self.store.deleteTeam(team)
-    self.pendingPushes.remove(teamId)
-    self.pendingDeletions.insert(teamId)
-    self.backlog.addPendingDeletion(id: teamId)
-    scheduleProcessingTask()
-    publishSyncStatus()
+    try sync.check(team)
+    try sync.delete([team.id])
   }
 
   func addPlayer(to team: TeamRecord, name: String, number: Int?) throws -> PlayerRecord {
-    let player = try store.addPlayer(to: team, name: name, number: number)
-    enqueuePush(for: team.id)
+    try sync.check(team)
+    let player = try sync.localChange { try store.addPlayer(to: team, name: name, number: number) }
+    sync.didSave(team.id)
     return player
   }
 
   func updatePlayer(_ player: PlayerRecord) throws {
-    try self.store.updatePlayer(player)
-    if let teamId = player.team?.id {
-      enqueuePush(for: teamId)
-    }
+    guard let team = player.team else { throw BackendAPIError.invalidRequest }
+    try sync.check(team)
+    try sync.localChange { try store.updatePlayer(player) }
+    sync.didSave(team.id)
   }
 
   func deletePlayer(_ player: PlayerRecord) throws {
-    let teamId = player.team?.id
-    try self.store.deletePlayer(player)
-    if let teamId {
-      enqueuePush(for: teamId)
-    }
+    guard let team = player.team else { throw BackendAPIError.invalidRequest }
+    try sync.check(team)
+    try sync.localChange { try store.deletePlayer(player) }
+    sync.didSave(team.id)
   }
 
   func addOfficial(to team: TeamRecord, name: String, roleRaw: String) throws -> TeamOfficialRecord {
-    let official = try store.addOfficial(to: team, name: name, roleRaw: roleRaw)
-    enqueuePush(for: team.id)
+    try sync.check(team)
+    let official = try sync.localChange { try store.addOfficial(to: team, name: name, roleRaw: roleRaw) }
+    sync.didSave(team.id)
     return official
   }
 
   func updateOfficial(_ official: TeamOfficialRecord) throws {
-    try self.store.updateOfficial(official)
-    if let teamId = official.team?.id {
-      enqueuePush(for: teamId)
-    }
+    guard let team = official.team else { throw BackendAPIError.invalidRequest }
+    try sync.check(team)
+    try sync.localChange { try store.updateOfficial(official) }
+    sync.didSave(team.id)
   }
 
   func deleteOfficial(_ official: TeamOfficialRecord) throws {
-    let teamId = official.team?.id
-    try self.store.deleteOfficial(official)
-    if let teamId {
-      enqueuePush(for: teamId)
-    }
+    guard let team = official.team else { throw BackendAPIError.invalidRequest }
+    try sync.check(team)
+    try sync.localChange { try store.deleteOfficial(official) }
+    sync.didSave(team.id)
   }
 
-  func refreshFromRemote() async throws {
-    guard let ownerUUID else {
-      throw PersistenceAuthError.signedOut(operation: "refresh team library")
+  private func merge(_ rows: [TeamRemoteContract.RemoteTeam], owner: UUID) throws {
+    var players = Set<UUID>()
+    var officials = Set<UUID>()
+    for row in rows {
+      guard row.members.allSatisfy({ $0.teamId == row.id && players.insert($0.id).inserted }),
+            row.officials.allSatisfy({ $0.teamId == row.id && officials.insert($0.id).inserted }),
+            row.tags.allSatisfy({ $0.teamId == row.id }) else { throw BackendAPIError.invalidResponse }
     }
-    do {
-      try await flushPendingDeletions()
-      try await pushDirtyTeams()
-      try await pullRemoteUpdates(for: ownerUUID)
-    } catch {
-      self.log.error("Team library refresh failed")
-      throw error
-    }
+    try sync.merge(rows,
+      insert: { insertRemoteTeam($0) },
+      update: { apply(remote: $0, to: $1, ownerUUID: owner) })
   }
 
-  func importReferenceTeamsForCurrentUser(
-    seasonYear: Int,
-    competitionCodes: [String]?) async throws -> TeamLibraryReferenceImportResult
-  {
-    _ = try requireOwnerUUIDForAggregate(operation: "import reference teams")
-    let result = try await self.api.importReferenceTeamsForCurrentUser(
-      seasonYear: seasonYear,
-      competitionCodes: competitionCodes)
-    try await self.refreshFromRemote()
-    return TeamLibraryReferenceImportResult(
-      importedCount: result.importedCount,
-      updatedCount: result.updatedCount,
-      skippedCount: result.skippedCount)
-  }
-}
-
-// MARK: - Identity Handling & Sync Scheduling
-
-extension BackendTeamLibraryRepository {
-  private func handleAuthState(_ state: AuthState) async {
-    switch state {
-    case .signedOut:
-      self.ownerUUID = nil
-      self.remoteCursor = BackendQuery.initialCollectionSyncFloor
-      self.processingTask?.cancel()
-      self.processingTask = nil
-      self.pendingPushes.removeAll()
-      self.pendingDeletions.removeAll()
-      publishSyncStatus()
-    case let .signedIn(userId, _, _):
-      guard let uuid = UUID(uuidString: userId) else {
-        self.log.error("Team sync rejected an invalid account ID")
-        return
-      }
-      self.ownerUUID = uuid
-      self.remoteCursor = BackendQuery.initialCollectionSyncFloor
-      publishSyncStatus()
-      self.scheduleInitialSync()
-    }
-  }
-
-  private func scheduleInitialSync() {
-    self.scheduleProcessingTask()
-    Task { [weak self] in
-      await self?.performInitialPull()
-    }
-  }
-
-  private func performInitialPull() async {
-    guard let ownerUUID else { return }
-    do {
-      try await flushPendingDeletions()
-      try await pushDirtyTeams()
-      try await pullRemoteUpdates(for: ownerUUID)
-    } catch {
-      self.log.error("Initial team sync failed")
-    }
-  }
-
-  private func enqueuePush(for teamId: UUID) {
-    self.pendingPushes.insert(teamId)
-    applyOwnerIdentityIfNeeded(forTeamId: teamId)
-    self.scheduleProcessingTask()
-    publishSyncStatus()
-  }
-
-  private func scheduleProcessingTask() {
-    guard self.processingTask == nil else { return }
-    self.processingTask = Task { [weak self] in
-      await self?.drainQueues()
-    }
-  }
-
-  private func drainQueues() async {
-    defer {
-      Task { @MainActor in self.processingTask = nil }
-    }
-
-    while true {
-      guard let operation = await nextOperation() else { return }
-      switch operation {
-      case let .delete(teamId):
-        await performRemoteDeletion(teamId: teamId)
-      case let .push(teamId):
-        await performRemotePush(teamId: teamId)
-      }
-    }
-  }
-
-  fileprivate enum SyncOperation {
-    case push(UUID)
-    case delete(UUID)
-  }
-
-  private func nextOperation() async -> SyncOperation? {
-    await MainActor.run {
-      guard self.ownerUUID != nil else { return nil }
-      if let deletionId = pendingDeletions.popFirst() {
-        return .delete(deletionId)
-      }
-      if let pushId = pendingPushes.popFirst() {
-        return .push(pushId)
-      }
-      return nil
-    }
-  }
-}
-
-extension BackendTeamLibraryRepository: AggregateTeamApplying {
-  func upsertTeam(from aggregate: AggregateSnapshotPayload.Team) throws {
-    let ownerUUID = try requireOwnerUUIDForAggregate(operation: "aggregate team upsert")
-    let record = try store.upsertFromAggregate(aggregate, ownerSupabaseId: ownerUUID.uuidString)
-    self.pendingDeletions.remove(record.id)
-    self.backlog.removePendingDeletion(id: record.id)
-    self.enqueuePush(for: record.id)
-  }
-
-  func deleteTeam(id: UUID) throws {
-    _ = try requireOwnerUUIDForAggregate(operation: "aggregate team delete")
-    if let existing = try fetchTeam(with: id) {
-      try self.deleteTeam(existing)
-    } else {
-      self.pendingPushes.remove(id)
-      self.pendingDeletions.insert(id)
-      self.backlog.addPendingDeletion(id: id)
-      self.scheduleProcessingTask()
-      publishSyncStatus()
-    }
-  }
-}
-
-// MARK: - Remote Operations
-
-extension BackendTeamLibraryRepository {
-  private func flushPendingDeletions() async throws {
-    guard self.ownerUUID != nil else { return }
-    while let deletionId = pendingDeletions.popFirst() {
-      await self.performRemoteDeletion(teamId: deletionId)
-    }
-  }
-
-  private func performRemoteDeletion(teamId: UUID) async {
-    do {
-      try await self.api.deleteTeam(teamId: teamId)
-      self.backlog.removePendingDeletion(id: teamId)
-    } catch {
-      self.pendingDeletions.insert(teamId)
-      self.log.error("Backend team delete failed")
-      reportTeamSyncFailure(error, phase: .delete)
-      try? await Task.sleep(nanoseconds: 1_000_000_000)
-    }
-    publishSyncStatus()
-  }
-
-  private func performRemotePush(teamId: UUID) async {
-    guard let ownerUUID else { return }
-    guard let team = try? fetchTeam(with: teamId) else { return }
-    guard team.needsRemoteSync else { return }
-
-    let bundle = makeBundleRequest(for: team, ownerUUID: ownerUUID)
-
-    do {
-      let syncResult = try await api.syncTeamBundle(bundle)
-      team.applyRemoteSyncMetadata(
-        ownerId: ownerUUID.uuidString,
-        remoteUpdatedAt: syncResult.updatedAt,
-        synchronizedAt: self.dateProvider())
-      try self.metadataPersistor.persistMetadataChanges(for: team)
-      self.store.publishChanges()
-    } catch {
-      self.pendingPushes.insert(teamId)
-      self.log.error("Backend team push failed")
-      reportTeamSyncFailure(error, phase: .push)
-      try? await Task.sleep(nanoseconds: 1_000_000_000)
-    }
-    publishSyncStatus()
-  }
-
-  private func pushDirtyTeams() async throws {
-    guard let ownerUUID else { return }
-    let teams = try store.loadAllTeams().filter(\.needsRemoteSync)
-    for team in teams {
-      self.pendingPushes.insert(team.id)
-    }
-    guard self.pendingPushes.isEmpty == false else { return }
-    self.scheduleProcessingTask()
-    publishSyncStatus()
-    // Wait briefly for processing to drain
-    try? await Task.sleep(nanoseconds: 100_000_000)
-    try await self.pullRemoteUpdates(for: ownerUUID)
-  }
-
-  private func pullRemoteUpdates(for ownerUUID: UUID) async throws {
-    let remoteTeams = try await api.fetchTeams(
-      ownerId: ownerUUID,
-      updatedAfter: BackendQuery.collectionPullCursor(from: self.remoteCursor))
-    guard remoteTeams.isEmpty == false else { return }
-    var didDelete = false
-    for tombstone in remoteTeams
-      where tombstone.team.deletedAt != nil && !self.pendingDeletions.contains(tombstone.team.id)
-    {
-      if let existing = try fetchTeam(with: tombstone.team.id) {
-        guard BackendQuery.shouldApplyCollectionRow(
-          updatedAt: tombstone.team.updatedAt,
-          over: existing.remoteUpdatedAt,
-          localNeedsRemoteSync: existing.needsRemoteSync)
-        else { continue }
-        try self.store.deleteTeam(existing)
-        self.pendingPushes.remove(tombstone.team.id)
-        didDelete = true
-      }
-    }
-    if didDelete {
-      try self.store.context.save()
-      self.store.publishChanges()
-    }
-    let filtered = remoteTeams.filter {
-      $0.team.deletedAt == nil && !self.pendingDeletions.contains($0.team.id)
-    }
-    if let maxDate = remoteTeams.map(\.team.updatedAt).max() {
-      self.remoteCursor = max(self.remoteCursor ?? maxDate, maxDate)
-    }
-    guard filtered.isEmpty == false else { return }
-    try mergeRemoteTeams(filtered, ownerUUID: ownerUUID)
-    if let maxDate = filtered.map(\.team.updatedAt).max() {
-      self.remoteCursor = max(self.remoteCursor ?? maxDate, maxDate)
-    }
-    publishSyncStatus()
-  }
-}
-
-// MARK: - Local Merge Helpers
-
-extension BackendTeamLibraryRepository {
-  private func fetchTeam(with id: UUID) throws -> TeamRecord? {
-    let descriptor = FetchDescriptor<TeamRecord>(predicate: #Predicate { $0.id == id })
-    return try self.store.context.fetch(descriptor).first
-  }
-
-  private func requireOwnerUUIDForAggregate(operation: String) throws -> UUID {
-    guard let ownerUUID else {
-      throw PersistenceAuthError.signedOut(operation: operation)
-    }
-    return ownerUUID
-  }
-
-  private func mergeRemoteTeams(_ remoteTeams: [TeamRemoteContract.RemoteTeam], ownerUUID: UUID) throws {
-    var didChange = false
-    for remote in remoteTeams {
-      if let existing = try fetchTeam(with: remote.team.id) {
-        let remoteUpdatedAt = remote.team.updatedAt
-        if !BackendQuery.shouldApplyCollectionRow(
-          updatedAt: remoteUpdatedAt,
-          over: existing.remoteUpdatedAt,
-          localNeedsRemoteSync: existing.needsRemoteSync)
-        {
-          continue
-        }
-        self.apply(remote: remote, to: existing, ownerUUID: ownerUUID)
-        didChange = true
-      } else {
-        try self.insertRemoteTeam(remote, ownerUUID: ownerUUID)
-        didChange = true
-      }
-    }
-    if didChange {
-      try self.store.context.save()
-      self.store.publishChanges()
-    }
-  }
-
-  private func insertRemoteTeam(_ remote: TeamRemoteContract.RemoteTeam, ownerUUID: UUID) throws {
+  private func insertRemoteTeam(_ remote: TeamRemoteContract.RemoteTeam) {
     let team = TeamRecord(
       id: remote.team.id,
       name: remote.team.name,
@@ -555,21 +238,6 @@ extension BackendTeamLibraryRepository {
       synchronizedAt: self.dateProvider())
   }
 
-  private func applyOwnerIdentityIfNeeded(to team: TeamRecord) {
-    guard let ownerUUID else { return }
-    if team.ownerSupabaseId != ownerUUID.uuidString {
-      team.ownerSupabaseId = ownerUUID.uuidString
-    }
-  }
-
-  private func applyOwnerIdentityIfNeeded(forTeamId teamId: UUID) {
-    guard let ownerUUID else { return }
-    if let team = try? fetchTeam(with: teamId), team.ownerSupabaseId != ownerUUID.uuidString {
-      team.ownerSupabaseId = ownerUUID.uuidString
-      try? self.metadataPersistor.persistMetadataChanges(for: team)
-    }
-  }
-
   private func makeBundleRequest(for team: TeamRecord, ownerUUID: UUID) -> TeamRemoteContract.TeamBundleRequest {
     let teamInput = TeamRemoteContract.TeamInput(
       id: team.id,
@@ -610,34 +278,17 @@ extension BackendTeamLibraryRepository {
       officials: officialInputs,
       tags: [])
   }
+}
 
-  private func publishSyncStatus() {
-    let info: [String: Any] = [
-      "component": "team_library",
-      "pendingPushes": pendingPushes.count,
-      "pendingDeletions": self.pendingDeletions.count,
-      "signedIn": self.ownerUUID != nil,
-      "timestamp": self.dateProvider(),
-    ]
-    diagnosticsNotifications.post(name: .syncStatusUpdate, object: nil, userInfo: info)
+extension BackendTeamLibraryRepository: AggregateTeamApplying {
+  func upsertTeam(from aggregate: AggregateSnapshotPayload.Team) throws {
+    let owner = try sync.requireOwner()
+    try sync.upsert(id: aggregate.id) {
+      _ = try store.upsertFromAggregate(aggregate, ownerSupabaseId: owner.uuidString)
+    }
   }
 
-  fileprivate enum TeamSyncPhase { case push, delete }
-
-  private func reportTeamSyncFailure(_ error: Error, phase: TeamSyncPhase) {
-    let phaseLabel = phase == .push ? "sync" : "delete"
-    let message = phase == .push
-      ? "This team couldn’t sync. Your changes are still on this device."
-      : "The team couldn’t be removed online. RefWatch will try again."
-    let status: String
-    if case BackendAPIError.server(status: 404, message: _) = error {
-      status = ".404"
-    } else {
-      status = ""
-    }
-    diagnosticsNotifications.post(
-      name: .syncNonrecoverableError,
-      object: nil,
-      userInfo: ["error": message, "context": "team_library.\(phaseLabel)\(status)"])
+  func deleteTeam(id: UUID) throws {
+    try sync.delete([id])
   }
 }

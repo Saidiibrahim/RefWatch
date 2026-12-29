@@ -32,20 +32,54 @@ final class IOSAccountStorageTests: XCTestCase {
     XCTAssertEqual(try reopenedStore.loadAllTeams().map(\.name), ["Account A Team"])
   }
 
-  func testScheduleBacklog_whenSwitchingAccounts_doesNotReadAnotherAccountOrLegacyDeletions() throws {
-    let suiteName = "IOSAccountStorageTests.\(UUID().uuidString)"
-    let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-    defer { defaults.removePersistentDomain(forName: suiteName) }
-    let legacy = BackendScheduleSyncBacklogStore(defaults: defaults)
-    let first = BackendScheduleSyncBacklogStore(defaults: defaults, scope: "accountA")
-    let second = BackendScheduleSyncBacklogStore(defaults: defaults, scope: "accountB")
-    let firstDeletion = UUID()
-    let legacyDeletion = UUID()
-    legacy.addPendingDeletion(id: legacyDeletion)
-    first.addPendingDeletion(id: firstDeletion)
+  func testDeletionMarkersAreScopedByAccountAndCollection() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let (first, _) = try IOSAccountStack.makeAccountStore(scope: "a", rootDirectory: root)
+    let (second, _) = try IOSAccountStack.makeAccountStore(scope: "b", rootDirectory: root)
+    let id = UUID()
+    let descriptor = FetchDescriptor<PendingCollectionDeletion>()
+    let context = ModelContext(first)
+    for component in ["schedule", "venue_library", "competition_library", "team_library"] {
+      context.insert(PendingCollectionDeletion(collection: component, rowID: id))
+    }
+    try context.save()
 
-    XCTAssertEqual(first.loadPendingDeletionIDs(), [firstDeletion])
-    XCTAssertEqual(legacy.loadPendingDeletionIDs(), [legacyDeletion])
-    XCTAssertTrue(second.loadPendingDeletionIDs().isEmpty)
+    let store = CollectionSyncStore<ScheduledMatchRecord>(
+      component: "schedule", context: context, find: { _ in nil }, publish: {})
+    try store.confirmDeletion(id: id)
+    let rows = try ModelContext(first).fetch(descriptor)
+    XCTAssertEqual(Set(rows.map(\.collection)), ["team_library", "venue_library", "competition_library"])
+    XCTAssertEqual(Set(rows.map(\.rowID)), [id])
+    XCTAssertEqual(try ModelContext(second).fetchCount(descriptor), 0)
+  }
+
+  func testAddingDeletionMarkersPreservesAnExistingAccountDatabase() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let directory = root.appendingPathComponent("RefWatchAccounts/pilot")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let owner = UUID()
+    do {
+      let original = Schema([
+        CompletedMatchRecord.self, JournalEntryRecord.self, TeamRecord.self,
+        PlayerRecord.self, TeamOfficialRecord.self, ScheduledMatchRecord.self,
+        CompetitionRecord.self, VenueRecord.self,
+      ])
+      let configuration = ModelConfiguration(
+        schema: original, url: directory.appendingPathComponent("RefWatch.store"), cloudKitDatabase: .none)
+      let database = try ModelContainer(for: original, configurations: [configuration])
+      let store = SwiftDataTeamLibraryStore(
+        container: database, auth: WorkOSAuthController.previewSignedIn(userId: owner.uuidString))
+      _ = try store.createTeam(name: "Pending edit", shortName: nil, division: nil)
+    }
+
+    let (reopened, _) = try IOSAccountStack.makeAccountStore(scope: "pilot", rootDirectory: root)
+    let context = ModelContext(reopened)
+    let team = try XCTUnwrap(context.fetch(FetchDescriptor<TeamRecord>()).first)
+    XCTAssertEqual(team.name, "Pending edit")
+    XCTAssertEqual(team.ownerSupabaseId, owner.uuidString)
+    XCTAssertTrue(team.needsRemoteSync)
+    XCTAssertEqual(try context.fetchCount(FetchDescriptor<PendingCollectionDeletion>()), 0)
   }
 }

@@ -15,22 +15,17 @@ import SwiftData
 /// SwiftData implementation for competition library persistence
 @MainActor
 final class SwiftDataCompetitionLibraryStore: CompetitionLibraryStoring {
-  private let container: ModelContainer
+  let context: ModelContext
   private let auth: AuthStateProviding
   private let log = AppLog.library
   private let changesSubject = PassthroughSubject<[CompetitionRecord], Never>()
-
-  /// Computed property to access the main context
-  var context: ModelContext {
-    self.container.mainContext
-  }
 
   var changesPublisher: AnyPublisher<[CompetitionRecord], Never> {
     self.changesSubject.eraseToAnyPublisher()
   }
 
   init(container: ModelContainer, auth: AuthStateProviding) {
-    self.container = container
+    self.context = ModelContext(container)
     self.auth = auth
   }
 
@@ -118,7 +113,7 @@ final class SwiftDataCompetitionLibraryStore: CompetitionLibraryStoring {
   // MARK: - Internal Helpers
 
   /// Notify observers that competitions changed
-  private func notifyChanges() {
+  func notifyChanges() {
     do {
       let all = try loadAll()
       self.changesSubject.send(all)

@@ -61,6 +61,9 @@ struct BackendScheduleRepositoryAPI: ScheduleRemoteServing {
     -> ScheduleRemoteContract.SyncResult
   {
     let row: ScheduleRow = try await api.upsert(SchedulePayload(request))
+    guard row.id == request.id, row.ownerId == request.ownerId, row.deletedAt == nil else {
+      throw BackendAPIError.invalidResponse
+    }
     return .init(updatedAt: row.updatedAt)
   }
 
@@ -111,6 +114,9 @@ struct BackendCompetitionRepositoryAPI: CompetitionRemoteServing {
     -> CompetitionRemoteContract.SyncResult
   {
     let row: CompetitionRow = try await api.upsert(.competitions, request: CompetitionPayload(request))
+    guard row.id == request.id, row.ownerId == request.ownerId, row.deletedAt == nil else {
+      throw BackendAPIError.invalidResponse
+    }
     return .init(updatedAt: row.updatedAt)
   }
 
@@ -137,6 +143,9 @@ struct BackendVenueRepositoryAPI: VenueRemoteServing {
     -> VenueRemoteContract.SyncResult
   {
     let row: VenueRow = try await api.upsert(.venues, request: VenuePayload(request))
+    guard row.id == request.id, row.ownerId == request.ownerId, row.deletedAt == nil else {
+      throw BackendAPIError.invalidResponse
+    }
     return .init(updatedAt: row.updatedAt)
   }
 
@@ -171,14 +180,6 @@ struct BackendTeamRepositoryAPI: TeamRemoteServing {
   {
     let result: UpdatedAtRow = try await api.upsert(.teams, request: TeamBundlePayload(request))
     return .init(updatedAt: result.updatedAt)
-  }
-
-  func importReferenceTeamsForCurrentUser(seasonYear _: Int, competitionCodes _: [String]?) async throws
-    -> TeamRemoteContract.ReferenceTeamImportResult
-  {
-    throw BackendAPIError.validation(
-      message: "Reference-team import is not available in the Worker API yet.",
-      details: nil)
   }
 
   func deleteTeam(teamId: UUID) async throws { try await api.delete(.teams, id: teamId.uuidString) }

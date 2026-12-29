@@ -15,22 +15,17 @@ import SwiftData
 /// SwiftData implementation for venue library persistence
 @MainActor
 final class SwiftDataVenueLibraryStore: VenueLibraryStoring {
-  private let container: ModelContainer
+  let context: ModelContext
   private let auth: AuthStateProviding
   private let log = AppLog.library
   private let changesSubject = PassthroughSubject<[VenueRecord], Never>()
-
-  /// Computed property to access the main context
-  var context: ModelContext {
-    self.container.mainContext
-  }
 
   var changesPublisher: AnyPublisher<[VenueRecord], Never> {
     self.changesSubject.eraseToAnyPublisher()
   }
 
   init(container: ModelContainer, auth: AuthStateProviding) {
-    self.container = container
+    self.context = ModelContext(container)
     self.auth = auth
   }
 
@@ -123,7 +118,7 @@ final class SwiftDataVenueLibraryStore: VenueLibraryStoring {
   // MARK: - Internal Helpers
 
   /// Notify observers that venues changed
-  private func notifyChanges() {
+  func notifyChanges() {
     do {
       let all = try loadAll()
       self.changesSubject.send(all)

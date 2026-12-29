@@ -30,6 +30,7 @@ final class IOSAccountStack {
     PlayerRecord.self,
     TeamOfficialRecord.self,
     ScheduledMatchRecord.self,
+    PendingCollectionDeletion.self,
     CompetitionRecord.self,
     VenueRecord.self,
   ])
@@ -70,25 +71,21 @@ final class IOSAccountStack {
       store: SwiftDataScheduleStore(container: container, auth: auth),
       authStateProvider: auth,
       api: BackendScheduleRepositoryAPI(client: backend),
-      backlog: BackendScheduleSyncBacklogStore(scope: scope),
       diagnosticsNotifications: notifications)
     let teams = BackendTeamLibraryRepository(
       store: SwiftDataTeamLibraryStore(container: container, auth: auth),
       authStateProvider: auth,
       api: BackendTeamRepositoryAPI(client: backend),
-      backlog: BackendTeamSyncBacklogStore(scope: scope),
       diagnosticsNotifications: notifications)
     let competitions = BackendCompetitionLibraryRepository(
       store: SwiftDataCompetitionLibraryStore(container: container, auth: auth),
       authStateProvider: auth,
       api: BackendCompetitionRepositoryAPI(client: backend),
-      backlog: BackendCompetitionSyncBacklogStore(scope: scope),
       diagnosticsNotifications: notifications)
     let venues = BackendVenueLibraryRepository(
       store: SwiftDataVenueLibraryStore(container: container, auth: auth),
       authStateProvider: auth,
       api: BackendVenueRepositoryAPI(client: backend),
-      backlog: BackendVenueSyncBacklogStore(scope: scope),
       diagnosticsNotifications: notifications)
 
     historyStore = history

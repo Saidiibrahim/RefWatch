@@ -26,6 +26,8 @@ final class SyncDiagnosticsCenter: ObservableObject {
   enum Component: String {
     case matchHistory = "match_history"
     case teamLibrary = "team_library"
+    case venueLibrary = "venue_library"
+    case competitionLibrary = "competition_library"
     case schedule
     case journal
     case aggregate = "aggregateSync"
@@ -37,6 +39,8 @@ final class SyncDiagnosticsCenter: ObservableObject {
 
   @Published private(set) var matchStatus = SyncComponentStatus()
   @Published private(set) var teamStatus = SyncComponentStatus()
+  @Published private(set) var venueStatus = SyncComponentStatus()
+  @Published private(set) var competitionStatus = SyncComponentStatus()
   @Published private(set) var scheduleStatus = SyncComponentStatus()
   @Published private(set) var aggregateStatus = SyncComponentStatus()
 
@@ -105,6 +109,10 @@ extension SyncDiagnosticsCenter {
       self.matchStatus = status
     case .teamLibrary:
       self.teamStatus = status
+    case .venueLibrary:
+      self.venueStatus = status
+    case .competitionLibrary:
+      self.competitionStatus = status
     case .schedule:
       self.scheduleStatus = status
     case .journal:

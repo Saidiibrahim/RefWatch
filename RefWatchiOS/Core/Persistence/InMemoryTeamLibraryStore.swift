@@ -10,7 +10,7 @@ import Foundation
 import Combine
 
 @MainActor
-final class InMemoryTeamLibraryStore: TeamLibraryStoring, TeamLibraryMetadataPersisting {
+final class InMemoryTeamLibraryStore: TeamLibraryStoring {
     private var teams: [TeamRecord] = []
     private let subject = CurrentValueSubject<[TeamRecord], Never>([])
 
@@ -89,8 +89,6 @@ final class InMemoryTeamLibraryStore: TeamLibraryStoring, TeamLibraryMetadataPer
         }
         publish()
     }
-
-    func persistMetadataChanges(for team: TeamRecord) throws { publish() }
 
     func refreshFromRemote() async throws { }
 

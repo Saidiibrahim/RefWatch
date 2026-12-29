@@ -13,7 +13,7 @@ final class BackendCollectionCursorTests: XCTestCase {
 
   func testTeamPushReceiptDoesNotAdvanceCollectionCursorPastEarlierTombstone() async throws {
     let auth = CollectionCursorAuthStub(ownerId: ownerId)
-    let schema = Schema([TeamRecord.self, PlayerRecord.self, TeamOfficialRecord.self])
+    let schema = Schema([TeamRecord.self, PlayerRecord.self, TeamOfficialRecord.self, PendingCollectionDeletion.self])
     let container = try makeContainer(schema)
     let store = SwiftDataTeamLibraryStore(container: container, auth: auth)
     let victimId = UUID()
@@ -48,8 +48,7 @@ final class BackendCollectionCursorTests: XCTestCase {
     let repository = BackendTeamLibraryRepository(
       store: store,
       authStateProvider: auth,
-      api: api,
-      backlog: EmptyTeamBacklog())
+      api: api)
 
     try await waitUntil {
       !api.fetchCursors.isEmpty && (try? store.fetchTeam(id: victimId)) == nil
@@ -64,6 +63,7 @@ final class BackendCollectionCursorTests: XCTestCase {
     let auth = CollectionCursorAuthStub(ownerId: ownerId)
     let schema = Schema([
       ScheduledMatchRecord.self,
+      PendingCollectionDeletion.self,
       TeamRecord.self,
       PlayerRecord.self,
       TeamOfficialRecord.self
@@ -111,7 +111,6 @@ final class BackendCollectionCursorTests: XCTestCase {
       store: store,
       authStateProvider: auth,
       api: api,
-      backlog: EmptyScheduleBacklog(),
       pullInterval: 3_600)
 
     try await waitUntil {
@@ -127,6 +126,7 @@ final class BackendCollectionCursorTests: XCTestCase {
     let auth = CollectionCursorAuthStub(ownerId: ownerId)
     let schema = Schema([
       ScheduledMatchRecord.self,
+      PendingCollectionDeletion.self,
       TeamRecord.self,
       PlayerRecord.self,
       TeamOfficialRecord.self
@@ -153,7 +153,6 @@ final class BackendCollectionCursorTests: XCTestCase {
       store: store,
       authStateProvider: auth,
       api: api,
-      backlog: EmptyScheduleBacklog(),
       pullInterval: 3_600)
 
     try await waitUntil {
@@ -829,13 +828,6 @@ private final class TeamCursorRemoteSpy: TeamRemoteServing {
     return .init(updatedAt: pushReceiptAt)
   }
 
-  func importReferenceTeamsForCurrentUser(
-    seasonYear _: Int,
-    competitionCodes _: [String]?) async throws -> TeamRemoteContract.ReferenceTeamImportResult
-  {
-    .init(importedCount: 0, updatedCount: 0, skippedCount: 0)
-  }
-
   func deleteTeam(teamId _: UUID) async throws {}
 }
 
@@ -1069,20 +1061,6 @@ private final class JournalCursorHTTPTransport: BackendHTTPTransport {
   func stream(for _: URLRequest) async throws -> BackendHTTPStream {
     throw BackendAPIError.invalidRequest
   }
-}
-
-private final class EmptyTeamBacklog: TeamLibrarySyncBacklogStoring {
-  func loadPendingDeletionIDs() -> Set<UUID> { [] }
-  func addPendingDeletion(id _: UUID) {}
-  func removePendingDeletion(id _: UUID) {}
-  func clearAll() {}
-}
-
-private final class EmptyScheduleBacklog: ScheduleSyncBacklogStoring {
-  func loadPendingDeletionIDs() -> Set<UUID> { [] }
-  func addPendingDeletion(id _: UUID) {}
-  func removePendingDeletion(id _: UUID) {}
-  func clearAll() {}
 }
 
 private final class EmptyMatchBacklog: MatchSyncBacklogStoring {

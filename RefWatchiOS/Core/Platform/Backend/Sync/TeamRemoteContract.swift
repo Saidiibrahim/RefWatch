@@ -15,19 +15,10 @@ protocol TeamRemoteServing {
     updatedAfter: Date?) async throws -> [TeamRemoteContract.RemoteTeam]
   func syncTeamBundle(
     _ request: TeamRemoteContract.TeamBundleRequest) async throws -> TeamRemoteContract.SyncResult
-  func importReferenceTeamsForCurrentUser(
-    seasonYear: Int,
-    competitionCodes: [String]?) async throws -> TeamRemoteContract.ReferenceTeamImportResult
   func deleteTeam(teamId: UUID) async throws
 }
 
 struct TeamRemoteContract {
-  struct ReferenceTeamImportResult: Equatable {
-    let importedCount: Int
-    let updatedCount: Int
-    let skippedCount: Int
-  }
-
   struct RemoteTeam: Equatable {
     struct Team: Equatable {
       let id: UUID
