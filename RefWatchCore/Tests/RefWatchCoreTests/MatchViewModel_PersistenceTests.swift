@@ -169,6 +169,83 @@ final class MatchViewModel_PersistenceTests: XCTestCase {
         XCTAssertFalse(vm.selectMatch(staleSelection))
     }
 
+    func testReset_afterAccountChange_keepsTheOriginalFixtureOwnerThroughRestart() throws {
+        let owner = UUID()
+        let handoff = TestMatchHandoff(ownerID: owner)
+        let store = FinalSaveSessionStore()
+        let history = MockMatchHistoryService()
+        let vm = MatchViewModel(history: history, connectivity: handoff, activeMatchSessionStore: store)
+        let fixture = MatchLibrarySchedule(
+            id: UUID(), homeName: "Home", awayName: "Away", kickoff: Date(), statusRaw: "scheduled")
+        vm.updateLibrary(with: MatchLibrarySnapshot(schedules: [fixture]), ownerID: owner)
+        XCTAssertTrue(vm.selectMatch(try XCTUnwrap(vm.savedMatches.first)))
+        vm.startMatch()
+        vm.recordGoal(team: .home, goalType: .regular)
+        let newOwner = UUID()
+        handoff.completedMatchOwnerID = newOwner
+        vm.updateLibrary(with: MatchLibrarySnapshot(), ownerID: newOwner)
+        vm.resetMatch()
+        vm.startMatch()
+        XCTAssertEqual(store.snapshot?.completedMatchOwnerID, owner)
+        XCTAssertEqual(store.snapshot?.match.scheduledMatchId, fixture.id)
+        XCTAssertEqual(store.snapshot?.match.homeScore, 0)
+        XCTAssertTrue(vm.finalizeMatch())
+        XCTAssertEqual(history.saved.first?.ownerId, owner.uuidString)
+        XCTAssertEqual(handoff.deliveries.first?.ownerId, owner.uuidString)
+        vm.createMatch()
+        XCTAssertEqual(store.snapshot?.completedMatchOwnerID, newOwner)
+        vm.navigateHome()
+    }
+
+    func testDiscard_whenTheCheckpointCannotBeRemoved_keepsPlayingUntilRetry() throws {
+        let owner = UUID()
+        let handoff = TestMatchHandoff(ownerID: owner)
+        let store = FinalSaveSessionStore()
+        let vm = MatchViewModel(
+            history: MockMatchHistoryService(), connectivity: handoff, activeMatchSessionStore: store)
+        vm.createMatch()
+        vm.startMatch()
+        vm.recordGoal(team: .home, goalType: .regular)
+        let matchID = try XCTUnwrap(vm.currentMatch?.id)
+        let eventIDs = vm.matchEvents.map(\.id)
+        store.refuseClear = true
+        XCTAssertFalse(vm.navigateHome())
+        XCTAssertFalse(vm.resetMatch())
+        XCTAssertFalse(vm.createMatch())
+        XCTAssertEqual(vm.currentMatch?.id, matchID)
+        XCTAssertEqual(vm.savedMatches.map(\.id), [matchID])
+        XCTAssertEqual(vm.currentMatch?.homeScore, 1)
+        XCTAssertEqual(vm.matchEvents.map(\.id), eventIDs)
+        XCTAssertTrue(vm.isMatchInProgress)
+        XCTAssertEqual(store.snapshot?.completedMatchOwnerID, owner)
+        XCTAssertEqual(store.snapshot?.matchEvents.map(\.id), eventIDs)
+        vm.recordGoal(team: .away, goalType: .regular)
+        XCTAssertEqual(store.snapshot?.match.awayScore, 1)
+        store.refuseClear = false
+        XCTAssertTrue(vm.navigateHome())
+        XCTAssertNil(vm.currentMatch)
+        XCTAssertNil(store.snapshot)
+        XCTAssertTrue(vm.savedMatches.isEmpty)
+        XCTAssertTrue(handoff.deliveries.isEmpty)
+    }
+
+    func testDiscardAfterKickoff_doesNotReopenTheMatchOnForegroundOrKeepALocalDraft() throws {
+        let handoff = TestMatchHandoff(ownerID: UUID())
+        let store = FinalSaveSessionStore()
+        let history = MockMatchHistoryService()
+        let vm = MatchViewModel(history: history, connectivity: handoff, activeMatchSessionStore: store)
+        vm.createMatch()
+        vm.startMatch()
+        XCTAssertEqual(vm.savedMatches.count, 1)
+        vm.navigateHome()
+        vm.reconcileBackgroundRuntimeSession()
+        XCTAssertNil(vm.currentMatch)
+        XCTAssertNil(store.snapshot)
+        XCTAssertTrue(vm.savedMatches.isEmpty)
+        XCTAssertTrue(history.saved.isEmpty)
+        XCTAssertTrue(handoff.deliveries.isEmpty)
+    }
+
     func testRestore_whenAnotherAccountIsSignedIn_keepsOriginalDraftAndExcludesTheNewRoster() async throws {
         let ownerA = UUID()
         let ownerB = UUID()
@@ -220,10 +297,14 @@ final class MatchViewModel_PersistenceTests: XCTestCase {
 @MainActor
 private final class FinalSaveSessionStore: ActiveMatchSessionStoring {
     var snapshot: ActiveMatchSessionSnapshot?
+    var refuseClear = false
 
     func load() throws -> ActiveMatchSessionSnapshot? { snapshot }
     func save(_ snapshot: ActiveMatchSessionSnapshot) throws { self.snapshot = snapshot }
-    func clear() throws { self.snapshot = nil }
+    func clear() throws {
+        if refuseClear { throw CocoaError(.fileWriteNoPermission) }
+        snapshot = nil
+    }
 }
 
 @MainActor

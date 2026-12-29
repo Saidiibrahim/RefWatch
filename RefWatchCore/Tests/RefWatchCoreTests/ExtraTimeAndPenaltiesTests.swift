@@ -288,26 +288,22 @@ final class ExtraTimeAndPenaltiesTests: XCTestCase {
     manager.swapKickingOrder()
     manager.swapKickingOrder()
 
-    // Record more attempts
-    manager.recordAttempt(team: .home, result: .scored)
+    // An odd number of swaps puts Away first for the next pair.
+    XCTAssertEqual(manager.nextTeam, .away)
+    manager.recordAttempt(team: .home, result: .missed)
+    XCTAssertEqual(manager.homeTaken, 1, "Ignore a stale tap for the previous order")
     manager.recordAttempt(team: .away, result: .scored)
-
+    manager.recordAttempt(team: .home, result: .scored)
     XCTAssertEqual(manager.homeTaken, 2)
     XCTAssertEqual(manager.awayTaken, 2)
 
-    // Undo last attempt - should remove away team's second attempt
-    let undoResult = manager.undoLastAttempt()
-    XCTAssertNotNil(undoResult)
-    XCTAssertEqual(undoResult?.team, .away)
-    XCTAssertEqual(manager.homeTaken, 2)
-    XCTAssertEqual(manager.awayTaken, 1)
-
-    // Undo again - should remove home team's second attempt
-    let secondUndo = manager.undoLastAttempt()
-    XCTAssertNotNil(secondUndo)
-    XCTAssertEqual(secondUndo?.team, .home)
+    XCTAssertEqual(manager.undoLastAttempt()?.team, .home)
+    XCTAssertEqual(manager.homeTaken, 1)
+    XCTAssertEqual(manager.awayTaken, 2)
+    XCTAssertEqual(manager.undoLastAttempt()?.team, .away)
     XCTAssertEqual(manager.homeTaken, 1)
     XCTAssertEqual(manager.awayTaken, 1)
+    XCTAssertEqual(manager.nextTeam, .away)
   }
 
   func test_undo_with_equal_attempts_after_swap_uses_stack_not_firstKicker() async throws {

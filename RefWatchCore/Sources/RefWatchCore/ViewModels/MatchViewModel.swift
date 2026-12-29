@@ -139,6 +139,9 @@ public final class MatchViewModel {
   public var lastPersistenceError: String?
 
   // Computed bridges to maintain current UI/View API
+  /// Identifies the turn currently shown. Corrections and restoration also
+  /// change this value, even when the side and number of attempts are identical.
+  public private(set) var penaltyTurnID = UUID()
   public var penaltyShootoutActive: Bool { self.penaltyManager.isActive }
   public var homePenaltiesScored: Int { self.penaltyManager.homeScored }
   public var homePenaltiesTaken: Int { self.penaltyManager.homeTaken }
@@ -221,12 +224,9 @@ public final class MatchViewModel {
 
   // MARK: - Match Management
 
-  public func createMatch() {
-    guard !self.isFinalSavePending else { return }
-    // Ensure we start from a clean slate when beginning a new match. This clears any
-    // lingering events, timers, and flags from the previous session (e.g. after
-    // finalizeMatch) so the new match does not inherit old state.
-    self.resetMatch()
+  @discardableResult
+  public func createMatch() -> Bool {
+    guard self.resetMatch() else { return false }
 
     if let connectivity, connectivity.completedMatchOwnerID != self.libraryOwnerID {
       self.resetDraftLibraryReferences()
@@ -238,6 +238,7 @@ public final class MatchViewModel {
     self.newMatch = Match()
     self.applyDefaultTeamsIfNeeded()
     self.syncRuntimeSession(inactiveReason: .cancelled)
+    return true
   }
 
   @discardableResult
@@ -761,7 +762,6 @@ public final class MatchViewModel {
       match.awayScore = max(0, match.awayScore - 1)
     }
     self.currentMatch = match
-    self.persistActiveMatchSessionIfNeeded()
   }
 
   private func revertCard(for team: TeamSide, cardType: CardDetails.CardType) {
@@ -777,7 +777,6 @@ public final class MatchViewModel {
       match.awayRedCards = max(0, match.awayRedCards - 1)
     }
     self.currentMatch = match
-    self.persistActiveMatchSessionIfNeeded()
   }
 
   private func revertSubstitution(for team: TeamSide) {
@@ -788,7 +787,6 @@ public final class MatchViewModel {
       match.awaySubs = max(0, match.awaySubs - 1)
     }
     self.currentMatch = match
-    self.persistActiveMatchSessionIfNeeded()
   }
 
   private func setPendingConfirmationIfNeeded(for event: MatchEventRecord) {
@@ -971,6 +969,18 @@ extension MatchViewModel {
     details: EventDetails) -> MatchEventRecord?
   {
     guard !self.isFinalSavePending else { return nil }
+    let event = self.appendEvent(eventType, team: team, details: details)
+    self.persistActiveMatchSessionIfNeeded()
+    return event
+  }
+
+  /// Compound actions persist the log together with the new score or phase.
+  @discardableResult
+  private func appendEvent(
+    _ eventType: MatchEventType,
+    team: TeamSide? = nil,
+    details: EventDetails = .general) -> MatchEventRecord
+  {
     let event = self.makeEventRecord(
       eventType,
       team: team,
@@ -978,7 +988,6 @@ extension MatchViewModel {
       snapshot: self.captureMatchEventSnapshot())
     self.matchEvents.append(event)
     self.setPendingConfirmationIfNeeded(for: event)
-    self.persistActiveMatchSessionIfNeeded()
     return event
   }
 
@@ -993,7 +1002,7 @@ extension MatchViewModel {
       goalType: goalType,
       playerNumber: playerNumber,
       playerName: playerName)
-    self.recordEvent(.goal(goalDetails), team: team, details: .goal(goalDetails))
+    self.appendEvent(.goal(goalDetails), team: team, details: .goal(goalDetails))
     self.updateScore(isHome: team == .home, increment: true)
   }
 
@@ -1022,7 +1031,7 @@ extension MatchViewModel {
       reason: reason,
       reasonCode: reasonCode,
       reasonTitle: reasonTitle)
-    self.recordEvent(.card(cardDetails), team: team, details: .card(cardDetails))
+    self.appendEvent(.card(cardDetails), team: team, details: .card(cardDetails))
     self.addCard(isHome: team == .home, isYellow: cardType == .yellow)
   }
 
@@ -1039,7 +1048,7 @@ extension MatchViewModel {
       playerIn: playerIn,
       playerOutName: playerOutName,
       playerInName: playerInName)
-    self.recordEvent(.substitution(subDetails), team: team, details: .substitution(subDetails))
+    self.appendEvent(.substitution(subDetails), team: team, details: .substitution(subDetails))
     self.addSubstitution(isHome: team == .home)
   }
 
@@ -1147,6 +1156,15 @@ extension MatchViewModel {
   public func beginPenaltiesIfNeeded() {
     guard !self.isFinalSavePending else { return }
     guard !self.penaltyManager.isActive else { return }
+    self.beginPenalties(firstKicker: nil)
+  }
+
+  private func beginPenalties(firstKicker: TeamSide?) {
+    if let match = currentMatch { self.penaltyManager.setInitialRounds(match.penaltyInitialRounds) }
+    self.wirePenaltyCallbacks()
+    self.penaltyManager.begin()
+    guard self.penaltyManager.isActive else { return }
+    self.pendingConfirmation = nil
     self.pendingPeriodBoundaryDecision = nil
     self.waitingForPenaltiesStart = false
     self.isMatchInProgress = false
@@ -1159,21 +1177,39 @@ extension MatchViewModel {
     } else {
       self.currentPeriod = 5
     }
-    self.penaltyStartEventLogged = false
-    if let match = currentMatch { self.penaltyManager.setInitialRounds(match.penaltyInitialRounds) }
-    self.wirePenaltyCallbacks()
-    self.penaltyManager.begin()
+    if let firstKicker {
+      self.penaltyManager.setFirstKicker(firstKicker)
+    }
+    self.penaltyTurnID = UUID()
     self.syncRuntimeSession(inactiveReason: .cancelled)
   }
 
-  public func recordPenaltyAttempt(team: TeamSide, result: PenaltyAttemptDetails.Result, playerNumber: Int? = nil) {
-    guard !self.isFinalSavePending else { return }
+  @discardableResult
+  public func recordPenaltyAttempt(
+    team: TeamSide,
+    result: PenaltyAttemptDetails.Result,
+    playerNumber: Int? = nil,
+    forTurn turn: UUID? = nil) -> Bool
+  {
+    guard !self.isFinalSavePending, self.penaltyShootoutActive, !self.isPenaltyShootoutDecided,
+          self.nextPenaltyTeam == team, turn == nil || turn == self.penaltyTurnID else { return false }
+    self.penaltyTurnID = UUID()
     self.penaltyManager.recordAttempt(team: team, result: result, playerNumber: playerNumber)
     self.persistActiveMatchSessionIfNeeded()
+    return true
+  }
+
+  @discardableResult
+  public func finishDecidedShootout(forTurn turn: UUID) -> Bool {
+    guard !self.isFinalSavePending, self.penaltyShootoutActive,
+          self.isPenaltyShootoutDecided, turn == self.penaltyTurnID else { return false }
+    self.endPenaltiesAndProceed()
+    return true
   }
 
   public func endPenaltiesAndProceed() {
     guard !self.isFinalSavePending else { return }
+    self.penaltyTurnID = UUID()
     if self.penaltyManager.isActive { self.penaltyManager.end() }
     self.pendingPeriodBoundaryDecision = nil
     self.waitingForPenaltiesStart = false
@@ -1191,6 +1227,7 @@ extension MatchViewModel {
   public func undoLastPenaltyAttempt() -> Bool {
     guard !self.isFinalSavePending else { return false }
     guard let undoResult = penaltyManager.undoLastAttempt() else { return false }
+    self.penaltyTurnID = UUID()
 
     if let index = matchEvents.lastIndex(where: { record in
       if case .penaltyAttempt = record.eventType { return true }
@@ -1210,26 +1247,33 @@ extension MatchViewModel {
   }
 
   public func swapPenaltyOrder() {
-    guard !self.isFinalSavePending else { return }
+    guard !self.isFinalSavePending, self.penaltyShootoutActive, !self.isPenaltyShootoutDecided else { return }
+    self.penaltyTurnID = UUID()
     self.penaltyManager.swapKickingOrder()
     self.haptics.play(.tap)
     self.persistActiveMatchSessionIfNeeded()
   }
 
   public func setPenaltyFirstKicker(_ team: TeamSide) {
-    guard !self.isFinalSavePending else { return }
+    guard !self.isFinalSavePending, self.penaltyShootoutActive,
+          self.homePenaltiesTaken == 0, self.awayPenaltiesTaken == 0 else { return }
+    self.penaltyTurnID = UUID()
     self.penaltyManager.setFirstKicker(team)
     self.persistActiveMatchSessionIfNeeded()
   }
 
   @discardableResult
   public func startPenalties(withFirstKicker team: TeamSide) -> Bool {
-    guard !self.isFinalSavePending else { return false }
-    self.beginPenaltiesIfNeeded()
-    guard self.penaltyManager.isActive else { return false }
-    self.penaltyManager.setFirstKicker(team)
-    self.persistActiveMatchSessionIfNeeded()
-    return true
+    guard !self.isFinalSavePending, !self.isFullTime, !self.matchCompleted else { return false }
+    if self.penaltyShootoutActive {
+      guard !self.penaltyManager.hasChosenFirstKicker, self.homePenaltiesTaken == 0,
+            self.awayPenaltiesTaken == 0 else { return false }
+      self.setPenaltyFirstKicker(team)
+    } else {
+      guard self.waitingForPenaltiesStart, self.currentMatch?.hasPenalties == true else { return false }
+      self.beginPenalties(firstKicker: team)
+    }
+    return self.penaltyManager.isActive && self.penaltyManager.hasChosenFirstKicker
   }
 
   // MARK: - Match Management Actions
@@ -1285,10 +1329,19 @@ extension MatchViewModel {
     }
   }
 
-  public func resetMatch() {
-    guard !self.isFinalSavePending else { return }
-    self.completedMatchOwnerID = nil
-    self.hasCapturedMatchOwner = false
+  @discardableResult
+  public func resetMatch() -> Bool {
+    guard !self.isFinalSavePending else { return false }
+    // A failed clear must leave the live match and its recovery copy in agreement.
+    do {
+      try self.activeMatchSessionStore?.clear()
+    } catch {
+      self.haptics.play(.failure)
+      return false
+    }
+
+    // Reset keeps the fixture and its team sheets. The same match must
+    // retain its original owner, including a deliberately unassigned match.
     self.lastPersistenceError = nil
     self.pendingPeriodBoundaryDecision = nil
     self.timerManager.stopAll()
@@ -1306,7 +1359,12 @@ extension MatchViewModel {
     self.waitingForPenaltiesStart = false
     self.isFullTime = false
     self.matchCompleted = false
-    self.syncRuntimeSession(inactiveReason: .reset)
+    self.elapsedTime = 0
+    self.matchTime = "00:00"
+    self.periodTime = "00:00"
+    self.stoppageTime = 0
+    self.stoppageStartTime = nil
+    self.isInStoppage = false
 
     if let match = currentMatch {
       self.periodTimeRemaining = self.timerManager.configureInitialPeriodLabel(match: match, currentPeriod: 1)
@@ -1330,13 +1388,19 @@ extension MatchViewModel {
       self.currentMatch = resetMatch
     }
 
+    // Discarding the match must not emit a shootout-end event or leave the
+    // previous winner and attempts in the next match's first checkpoint.
+    self.penaltyManager.restore(from: PenaltyShootoutSnapshot(
+      initialRounds: self.currentMatch?.penaltyInitialRounds ?? self.penaltyInitialRounds))
+    self.penaltyTurnID = UUID()
     self.matchEvents.removeAll()
     self.homeTeamKickingOffET1 = nil
-    self.penaltyManager.end()
     self.penaltyStartEventLogged = false
     self.pendingConfirmation = nil
     self.applyDefaultTeamsIfNeeded()
-    self.clearPersistedActiveMatchSession()
+    // Runtime reconciliation would start a new kickoff and persist it.
+    self.backgroundRuntimeManager?.end(reason: .reset)
+    return true
   }
 
   @MainActor
@@ -1398,6 +1462,8 @@ extension MatchViewModel {
     self.refreshSavedMatches()
     self.matchCompleted = true
     self.currentMatch = nil
+    self.completedMatchOwnerID = nil
+    self.hasCapturedMatchOwner = false
     self.syncRuntimeSession(inactiveReason: .completed)
     if let scheduledID = match.scheduledMatchId, let updater = self.scheduleStatusUpdater {
       Task { @MainActor in
@@ -1414,11 +1480,17 @@ extension MatchViewModel {
     }
     self.endMatch()
   }
-  public func navigateHome() {
-    guard !self.isFinalSavePending else { return }
-    self.resetMatch()
+  @discardableResult
+  public func navigateHome() -> Bool {
+    guard self.resetMatch() else { return false }
+    if let id = self.currentMatch?.id {
+      self.localSavedMatches.removeAll { $0.match.id == id && $0.ownerID == self.completedMatchOwnerID }
+      self.refreshSavedMatches()
+    }
     self.currentMatch = nil
-    self.clearPersistedActiveMatchSession()
+    self.completedMatchOwnerID = nil
+    self.hasCapturedMatchOwner = false
+    return true
   }
 
   // MARK: - History Bridges
@@ -1456,13 +1528,13 @@ extension MatchViewModel {
     self.penaltyManager.onAttempt = { [weak self] team, details in
       guard let self else { return }
       if self.penaltyStartEventLogged == false {
-        self.recordMatchEvent(.penaltiesStart)
+        self.appendEvent(.penaltiesStart)
         self.penaltyStartEventLogged = true
       }
-      self.recordEvent(.penaltyAttempt(details), team: team, details: .penalty(details))
+      self.appendEvent(.penaltyAttempt(details), team: team, details: .penalty(details))
     }
     self.penaltyManager.onDecided = { _ in }
-    self.penaltyManager.onEnd = { [weak self] in self?.recordMatchEvent(.penaltiesEnd) }
+    self.penaltyManager.onEnd = { [weak self] in self?.appendEvent(.penaltiesEnd) }
   }
 
   // MARK: - Manual Period Transitions
@@ -1663,6 +1735,7 @@ extension MatchViewModel {
     self.homeTeamKickingOffET1 = snapshot.homeTeamKickingOffET1
     self.matchEvents = snapshot.matchEvents
     self.penaltyStartEventLogged = snapshot.penaltyStartEventLogged
+    self.penaltyTurnID = UUID()
     self.penaltyManager.restore(from: snapshot.penaltyState)
     self.wirePenaltyCallbacks()
 
@@ -1730,8 +1803,13 @@ extension MatchViewModel {
   /// penalties, and the full-time screen until the referee explicitly completes,
   /// resets, or cancels the unfinished match.
   private var runtimeProtectionRequired: Bool {
-    (self.waitingForMatchStart && self.currentMatch != nil) ||
-      self.isMatchInProgress ||
+    (self.waitingForMatchStart && self.currentMatch != nil) || self.hasMatchToResume
+  }
+
+  /// A draft or a scheduled kickoff time alone does not mean play has started.
+  public var hasMatchToResume: Bool {
+    guard self.currentMatch != nil, !self.matchCompleted else { return false }
+    return self.isMatchInProgress ||
       self.isHalfTime ||
       self.waitingForHalfTimeStart ||
       self.waitingForSecondHalfStart ||
@@ -1740,7 +1818,7 @@ extension MatchViewModel {
       self.waitingForPenaltiesStart ||
       self.pendingPeriodBoundaryDecision != nil ||
       self.penaltyShootoutActive ||
-      (self.isFullTime && self.matchCompleted == false && self.currentMatch != nil)
+      self.isFullTime || self.isFinalSavePending
   }
 
   /// Labels the current unfinished-match phase for runtime-session metadata and

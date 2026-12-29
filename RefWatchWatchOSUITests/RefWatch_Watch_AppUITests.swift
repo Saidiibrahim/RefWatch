@@ -31,12 +31,10 @@ final class RefWatch_Watch_AppUITests: XCTestCase {
   }
 
   @MainActor
-  func testExample() throws {
-    // UI tests must launch the application that they test.
+  func testLaunchWithoutAnActiveMatchShowsStart() {
     let app = XCUIApplication()
     app.launchRefWatch()
-
-    // Use XCTAssert and related functions to verify your tests produce the correct results.
+    self.assertIdle(in: app)
   }
 
   @MainActor
@@ -54,16 +52,9 @@ final class RefWatch_Watch_AppUITests: XCTestCase {
 
 extension RefWatch_Watch_AppUITests {
   @MainActor
-  func testCreate_Kickoff_Run_EndMatch_Idle() throws {
-    let app = XCUIApplication()
-    app.launchRefWatch()
-
+  private func createMatchAndOpenActions(in app: XCUIApplication) -> XCUIElement {
     self.tapStartFlow(in: app)
-
-    // Open Create Match
     self.tapCreateMatch(in: app)
-
-    // Start Match from settings
     self.tapStartMatch(in: app)
 
     // Kickoff: select home and confirm
@@ -76,6 +67,29 @@ extension RefWatch_Watch_AppUITests {
     let timer = app.otherElements.matching(identifier: "timerArea").firstMatch
     XCTAssertTrue(timer.waitForExistence(timeout: 45))
     timer.press(forDuration: 1.0)
+    return timer
+  }
+
+  @MainActor
+  func testDiscardDuringPlayRequiresConfirmationAndReturnsToStart() {
+    let app = XCUIApplication()
+    app.launchRefWatch()
+    _ = self.createMatchAndOpenActions(in: app)
+    self.tapFirstAvailable(["Options"], in: app, timeout: 10)
+    XCTAssertFalse(app.buttons["Home"].exists)
+    let option = app.buttons["discardMatchOption"]
+    XCTAssertTrue(self.tapIfExists(option, timeout: 8))
+    XCTAssertTrue(self.tapIfExists(app.buttons["Cancel"], timeout: 8))
+    XCTAssertTrue(self.tapIfExists(option, timeout: 8))
+    XCTAssertTrue(self.tapIfExists(app.buttons["Discard"], timeout: 8))
+    self.assertIdle(in: app)
+  }
+
+  @MainActor
+  func testCreate_Kickoff_Run_EndMatch_Idle() throws {
+    let app = XCUIApplication()
+    app.launchRefWatch()
+    let timer = self.createMatchAndOpenActions(in: app)
 
     // End first half
     self.tapEndCurrentPeriod(in: app)
@@ -171,25 +185,38 @@ extension RefWatch_Watch_AppUITests {
     self.tapEndCurrentPeriod(in: app)
     self.confirmYesIfPresent(in: app)
 
-    // Penalty first-kicker prompt: choose Home (stable identifier), else Away
-    self.tapFirstAvailable(["firstKickerHomeBtn", "firstKickerAwayBtn"], in: app, timeout: 15)
+    // Both first-kicker choices appear after the Actions sheet closes.
+    XCTAssertTrue(app.buttons["firstKickerHomeBtn"].waitForExistence(timeout: 15))
+    XCTAssertTrue(app.buttons["firstKickerAwayBtn"].isHittable)
+    let homeTeam = self.tapHomeFirstKicker(in: app)
+    let endShootout = app.buttons["endShootoutButton"]
+    XCTAssertFalse(endShootout.exists)
 
     // RefWatch defaults to five kicks per side. Three complete rounds ending
     // 3–0 leave the away side only two possible kicks, so the shootout ends.
-    for _ in 0..<3 {
-      XCTAssertTrue(app.buttons["homeScorePenaltyBtn"].waitForExistence(timeout: 10))
-      XCTAssertTrue(app.buttons["homeScorePenaltyBtn"].isHittable)
-      app.buttons["homeScorePenaltyBtn"].tap()
-      XCTAssertTrue(app.buttons["awayMissPenaltyBtn"].waitForExistence(timeout: 10))
-      XCTAssertTrue(app.buttons["awayMissPenaltyBtn"].isHittable)
-      app.buttons["awayMissPenaltyBtn"].tap()
+    for _ in 0..<2 {
+      self.tapPenaltyControl("homeScorePenaltyBtn", in: app)
+      self.tapPenaltyControl("awayMissPenaltyBtn", in: app)
     }
+    self.tapPenaltyControl("homeScorePenaltyBtn", in: app)
+    let decidingKick = app.buttons["awayMissPenaltyBtn"]
+    self.waitForPenaltyControl(decidingKick)
+    decidingKick.doubleTap()
 
-    // End shootout via panel long-press
-    let homePenaltyPanel = app.otherElements["homePenaltyPanel"]
-    XCTAssertTrue(homePenaltyPanel.waitForExistence(timeout: 3))
-    homePenaltyPanel.press(forDuration: 1.0)
-    self.tapFirstAvailable(["End Shootout"], in: app, timeout: 15)
+    let winner = app.descendants(matching: .any)["penaltyWinner"]
+    XCTAssertTrue(winner.waitForExistence(timeout: 5))
+    XCTAssertEqual(winner.label, "Winner · \(homeTeam)")
+    XCTAssertFalse(app.buttons["homeScorePenaltyBtn"].exists)
+    XCTAssertFalse(app.buttons["awayMissPenaltyBtn"].exists)
+    XCTAssertTrue(app.buttons["endShootoutButton"].isHittable)
+    self.attachPenaltyScreen(in: app, named: "Shootout decided")
+
+    self.tapPenaltyControl("penaltyOptionsButton", in: app)
+    self.tapPenaltyOption("Undo Last Kick", in: app)
+    self.tapPenaltyControl("awayMissPenaltyBtn", in: app)
+    XCTAssertTrue(winner.waitForExistence(timeout: 5))
+    XCTAssertEqual(winner.label, "Winner · \(homeTeam)")
+    self.tapPenaltyControl("endShootoutButton", in: app)
 
     // End Shootout routes directly to the Full Time completion surface.
     self.completeFullTimeMatch(in: app)
@@ -249,9 +276,14 @@ private func encodedSnapshot(
   waitingForHalfTimeStart: Bool = false,
   waitingForPenaltiesStart: Bool = false,
   matchTime: String = "00:00",
-  pendingFinalSave: Bool = false
+  pendingFinalSave: Bool = false,
+  penaltyState: EncodedPenaltyShootoutSnapshot = EncodedPenaltyShootoutSnapshot(),
+  homeTeam: String = "Home",
+  awayTeam: String = "Away"
 ) -> String {
-  let match = EncodedMatch(homeTeam: "Home", awayTeam: "Away", hasExtraTime: true, hasPenalties: true)
+  let match = EncodedMatch(
+    homeTeam: homeTeam, awayTeam: awayTeam, hasExtraTime: true, hasPenalties: true,
+    penaltyInitialRounds: penaltyState.initialRounds)
   let snapshot = EncodedActiveMatchSessionSnapshot(
     match: match,
     currentPeriod: currentPeriod,
@@ -277,9 +309,9 @@ private func encodedSnapshot(
     homeTeamKickingOff: true,
     homeTeamKickingOffET1: nil,
     matchEvents: [],
-    penaltyState: EncodedPenaltyShootoutSnapshot(),
+    penaltyState: penaltyState,
     timerState: EncodedTimerPersistenceState(),
-    penaltyStartEventLogged: false,
+    penaltyStartEventLogged: penaltyState.isActive,
     pendingCompletion: pendingFinalSave ? EncodedPendingCompletion(match: match) : nil)
 
   let data = try! JSONEncoder().encode(snapshot)
@@ -552,201 +584,137 @@ private struct EncodedMatchEventRecord: Codable {}
 
 extension RefWatch_Watch_AppUITests {
   @MainActor
-  func testPenalty_SwapOrder_And_Undo_Interaction() throws {
+  func testPenalty_SwapOrder_And_Undo_Interaction() {
     let app = XCUIApplication()
+    let previousMisses = (1...7).map { EncodedPenaltyAttemptDetails(result: "missed", playerNumber: nil, round: $0) }
+    app.launchEnvironment["REFWATCH_ACTIVE_MATCH_SNAPSHOT_BASE64"] = encodedSnapshot(
+      currentPeriod: 5,
+      penaltyState: EncodedPenaltyShootoutSnapshot(
+        initialRounds: 10, isActive: true, hasChosenFirstKicker: true,
+        homeTaken: 7, homeResults: Array(repeating: "missed", count: 7), homeAttempts: previousMisses,
+        awayTaken: 7, awayResults: Array(repeating: "missed", count: 7), awayAttempts: previousMisses,
+        attemptStack: (1...7).flatMap { _ in ["Home", "Away"] }),
+      homeTeam: "North Harbour Rovers",
+      awayTeam: "Westfield Athletic")
     app.launchRefWatch()
 
-    // Navigate to penalties via full match flow
-    self.tapStartFlow(in: app)
-    self.tapCreateMatch(in: app)
+    let homeKick = app.buttons["homeScorePenaltyBtn"]
+    let awayKick = app.buttons["awayScorePenaltyBtn"]
+    let teamToKick = app.staticTexts["penaltyTeamToKick"]
+    self.assertPenaltyKicker(homeKick, inactive: awayKick)
+    XCTAssertEqual(teamToKick.label, "North Harbour Rovers to kick")
+    XCTAssertTrue(app.buttons["penaltyOptionsButton"].isHittable)
+    self.attachPenaltyScreen(in: app, named: "Shootout ready")
 
-    // Enable ET + Penalties
-    self.toggleSwitchOrStaticText("Extra Time", in: app)
-    self.toggleSwitchOrStaticText("Penalties", in: app)
-    self.tapStartMatch(in: app)
+    self.tapPenaltyControl("homeScorePenaltyBtn", in: app)
+    self.tapPenaltyControl("awayMissPenaltyBtn", in: app)
+    self.assertPenaltyKicker(homeKick, inactive: awayKick)
 
-    // Kickoff and rush to penalties
-    XCTAssertTrue(app.buttons["homeTeamButton"].waitForExistence(timeout: 3))
-    app.buttons["homeTeamButton"].tap()
-    app.buttons["kickoffConfirmButton"].tap()
+    self.tapPenaltyControl("penaltyOptionsButton", in: app)
+    self.tapPenaltyOption("Swap Kicking Order", in: app)
+    self.assertPenaltyKicker(awayKick, inactive: homeKick)
+    XCTAssertEqual(teamToKick.label, "Westfield Athletic to kick")
+    self.attachPenaltyScreen(in: app, named: "Shootout order swapped")
 
-    // End the first half, start/end half-time, and confirm the second-half kickoff.
-    let timer = app.otherElements.matching(identifier: "timerArea").firstMatch
-    XCTAssertTrue(timer.waitForExistence(timeout: 45))
-    timer.press(forDuration: 1.0)
-    self.tapEndCurrentPeriod(in: app)
-    self.confirmYesIfPresent(in: app)
-    self.startAndAdvanceFromHalfTime(in: app)
-    XCTAssertTrue(app.buttons["kickoffConfirmButton"].waitForExistence(timeout: 3))
-    app.buttons["kickoffConfirmButton"].tap()
-
-    // End the second half.
-    XCTAssertTrue(timer.waitForExistence(timeout: 45))
-    timer.press(forDuration: 1.0)
-    self.tapEndCurrentPeriod(in: app)
-    self.confirmYesIfPresent(in: app)
-
-    // End ET1
-    XCTAssertTrue(app.buttons["homeTeamButton"].waitForExistence(timeout: 3))
-    app.buttons["homeTeamButton"].tap()
-    app.buttons["kickoffConfirmButton"].tap()
-    XCTAssertTrue(timer.waitForExistence(timeout: 45))
-    timer.press(forDuration: 1.0)
-    self.tapEndCurrentPeriod(in: app)
-    self.confirmYesIfPresent(in: app)
-
-    // End ET2 -> penalties
-    XCTAssertTrue(app.buttons["kickoffConfirmButton"].waitForExistence(timeout: 3))
-    app.buttons["kickoffConfirmButton"].tap()
-    XCTAssertTrue(timer.waitForExistence(timeout: 45))
-    timer.press(forDuration: 1.0)
-    self.tapEndCurrentPeriod(in: app)
-    self.confirmYesIfPresent(in: app)
-
-    // Choose first kicker
-    self.tapFirstAvailable(["firstKickerHomeBtn", "firstKickerAwayBtn"], in: app, timeout: 3)
-
-    // Record one attempt from each team
-    XCTAssertTrue(app.buttons["homeScorePenaltyBtn"].waitForExistence(timeout: 2))
-    app.buttons["homeScorePenaltyBtn"].tap()
-    XCTAssertTrue(app.buttons["awayMissPenaltyBtn"].waitForExistence(timeout: 2))
-    app.buttons["awayMissPenaltyBtn"].tap()
-
-    // Test swap order functionality via panel long-press
-    let homePenaltyPanel = app.otherElements["homePenaltyPanel"]
-    XCTAssertTrue(homePenaltyPanel.waitForExistence(timeout: 3))
-    homePenaltyPanel.press(forDuration: 1.0)
-
-    // Swap the first-kicker order using the current action label.
-    self.tapFirstAvailable(["Swap Kicking Order"], in: app, timeout: 15)
-
-    // Test undo functionality - should work correctly even after order swap
-    XCTAssertTrue(homePenaltyPanel.waitForExistence(timeout: 10))
-    homePenaltyPanel.press(forDuration: 1.0)
-    self.tapFirstAvailable(["Undo Last Kick"], in: app, timeout: 15)
-
-    // With away now first and its prior attempt undone, away must kick next.
-    XCTAssertTrue(app.buttons["awayScorePenaltyBtn"].waitForExistence(timeout: 10))
-    XCTAssertTrue(app.buttons["awayScorePenaltyBtn"].isEnabled)
-    XCTAssertTrue(app.buttons["awayScorePenaltyBtn"].isHittable)
-    XCTAssertFalse(app.buttons["homeScorePenaltyBtn"].isEnabled)
+    self.tapPenaltyControl("penaltyOptionsButton", in: app)
+    self.tapPenaltyOption("Undo Last Kick", in: app)
+    self.tapPenaltyControl("awayScorePenaltyBtn", in: app)
+    self.assertPenaltyKicker(awayKick, inactive: homeKick)
   }
 
   @MainActor
-  func testPenalty_FirstKicker_DoubleTap_IsSafe() throws {
+  func testSuddenDeath_allowsTheReplyBeforeDeclaringAWinner() {
     let app = XCUIApplication()
+    let attempts = (1...5).map { EncodedPenaltyAttemptDetails(result: "missed", playerNumber: nil, round: $0) }
+    app.launchEnvironment["REFWATCH_ACTIVE_MATCH_SNAPSHOT_BASE64"] = encodedSnapshot(
+      currentPeriod: 5,
+      penaltyState: EncodedPenaltyShootoutSnapshot(
+        initialRounds: 5, isActive: true, hasChosenFirstKicker: true,
+        homeTaken: 5, homeResults: Array(repeating: "missed", count: 5), homeAttempts: attempts,
+        awayTaken: 5, awayResults: Array(repeating: "missed", count: 5), awayAttempts: attempts,
+        attemptStack: (1...5).flatMap { _ in ["Home", "Away"] }),
+      homeTeam: "North Harbour Rovers",
+      awayTeam: "Westfield Athletic")
     app.launchRefWatch()
-
-    // Navigate to match creation
-    self.tapStartFlow(in: app)
-    self.tapCreateMatch(in: app)
-
-    // Enable ET + Penalties and start
-    self.toggleSwitchOrStaticText("Extra Time", in: app)
-    self.toggleSwitchOrStaticText("Penalties", in: app)
-    self.tapStartMatch(in: app)
-
-    // Kickoff first half
-    XCTAssertTrue(app.buttons["homeTeamButton"].waitForExistence(timeout: 3))
-    app.buttons["homeTeamButton"].tap()
-    app.buttons["kickoffConfirmButton"].tap()
-
-    // End both regulation halves
-    let timer = app.otherElements.matching(identifier: "timerArea").firstMatch
-    XCTAssertTrue(timer.waitForExistence(timeout: 45))
-    timer.press(forDuration: 1.0)
-    self.tapEndCurrentPeriod(in: app)
-    self.confirmYesIfPresent(in: app)
-    self.startAndAdvanceFromHalfTime(in: app)
-    XCTAssertTrue(app.buttons["kickoffConfirmButton"].waitForExistence(timeout: 3))
-    app.buttons["kickoffConfirmButton"].tap()
-    XCTAssertTrue(timer.waitForExistence(timeout: 45))
-    timer.press(forDuration: 1.0)
-    self.tapEndCurrentPeriod(in: app)
-    self.confirmYesIfPresent(in: app)
-
-    // ET1 kickoff + end
-    XCTAssertTrue(app.buttons["homeTeamButton"].waitForExistence(timeout: 3))
-    app.buttons["homeTeamButton"].tap()
-    app.buttons["kickoffConfirmButton"].tap()
-    XCTAssertTrue(timer.waitForExistence(timeout: 45))
-    timer.press(forDuration: 1.0)
-    self.tapEndCurrentPeriod(in: app)
-    self.confirmYesIfPresent(in: app)
-
-    // ET2 kickoff confirm, then end -> penalties
-    XCTAssertTrue(app.buttons["kickoffConfirmButton"].waitForExistence(timeout: 3))
-    app.buttons["kickoffConfirmButton"].tap()
-    XCTAssertTrue(timer.waitForExistence(timeout: 45))
-    timer.press(forDuration: 1.0)
-    self.tapEndCurrentPeriod(in: app)
-    self.confirmYesIfPresent(in: app)
-
-    // Send a single double-tap gesture while the source element is still valid.
-    XCTAssertTrue(app.buttons["firstKickerHomeBtn"].waitForExistence(timeout: 3))
-    app.buttons["firstKickerHomeBtn"].doubleTap()
-
-    // Validate we're on penalties and can interact
-    XCTAssertTrue(app.buttons["homeScorePenaltyBtn"].waitForExistence(timeout: 3))
+    XCTAssertTrue(app.staticTexts["Sudden Death"].waitForExistence(timeout: 10))
+    self.tapPenaltyControl("homeScorePenaltyBtn", in: app)
+    self.assertPenaltyKicker(app.buttons["awayMissPenaltyBtn"], inactive: app.buttons["homeScorePenaltyBtn"])
+    XCTAssertFalse(app.staticTexts["penaltyWinner"].exists)
+    self.attachPenaltyScreen(in: app, named: "Sudden death reply")
+    self.tapPenaltyControl("awayMissPenaltyBtn", in: app)
+    XCTAssertTrue(app.staticTexts["penaltyWinner"].waitForExistence(timeout: 8))
+    XCTAssertEqual(app.staticTexts["penaltyWinner"].label, "Winner · North Harbour Rovers")
+    self.attachPenaltyScreen(in: app, named: "Sudden death winner")
   }
 
   @MainActor
-  func testPenalty_FirstKicker_Presented_AfterSheetDismiss() throws {
+  func testPenalty_FirstKicker_DoubleTap_IsSafe() {
     let app = XCUIApplication()
+    app.launchEnvironment["REFWATCH_ACTIVE_MATCH_SNAPSHOT_BASE64"] = encodedSnapshot(
+      currentPeriod: 4, waitingForPenaltiesStart: true)
     app.launchRefWatch()
 
-    // Start -> Create -> Enable ET+Penalties -> Start
-    self.tapStartFlow(in: app)
-    self.tapCreateMatch(in: app)
-    self.toggleSwitchOrStaticText("Extra Time", in: app)
-    self.toggleSwitchOrStaticText("Penalties", in: app)
-    self.tapStartMatch(in: app)
-
-    // Kickoff select + confirm
-    XCTAssertTrue(app.buttons["homeTeamButton"].waitForExistence(timeout: 3))
-    app.buttons["homeTeamButton"].tap()
-    app.buttons["kickoffConfirmButton"].tap()
-
-    // Drive to penalties using actions sheet and confirm dialogs
-    let timer = app.otherElements.matching(identifier: "timerArea").firstMatch
-    XCTAssertTrue(timer.waitForExistence(timeout: 45))
-    timer.press(forDuration: 1.0)
-    self.tapEndCurrentPeriod(in: app)
-    self.confirmYesIfPresent(in: app)
-    self.startAndAdvanceFromHalfTime(in: app)
-    XCTAssertTrue(app.buttons["kickoffConfirmButton"].waitForExistence(timeout: 3))
-    app.buttons["kickoffConfirmButton"].tap()
-
-    // End regulation 2nd half
-    XCTAssertTrue(timer.waitForExistence(timeout: 45))
-    timer.press(forDuration: 1.0)
-    self.tapEndCurrentPeriod(in: app)
-    self.confirmYesIfPresent(in: app)
-
-    // ET1
-    XCTAssertTrue(app.buttons["homeTeamButton"].waitForExistence(timeout: 3))
-    app.buttons["homeTeamButton"].tap()
-    app.buttons["kickoffConfirmButton"].tap()
-    XCTAssertTrue(timer.waitForExistence(timeout: 45))
-    timer.press(forDuration: 1.0)
-    self.tapEndCurrentPeriod(in: app)
-    self.confirmYesIfPresent(in: app)
-
-    // ET2 kickoff confirm, then end -> penalties first-kicker screen should appear after sheet dismissal
-    XCTAssertTrue(app.buttons["kickoffConfirmButton"].waitForExistence(timeout: 3))
-    app.buttons["kickoffConfirmButton"].tap()
-    XCTAssertTrue(timer.waitForExistence(timeout: 45))
-    timer.press(forDuration: 1.0)
-    self.tapEndCurrentPeriod(in: app)
-    self.confirmYesIfPresent(in: app)
-
-    // Assert first-kicker buttons appear (ensuring routing after dismissal is working)
-    XCTAssertTrue(app.buttons["firstKickerHomeBtn"].waitForExistence(timeout: 3))
-    XCTAssertTrue(app.buttons["firstKickerAwayBtn"].exists)
+    let firstKicker = app.buttons["firstKickerHomeBtn"]
+    XCTAssertTrue(firstKicker.waitForExistence(timeout: 15))
+    firstKicker.doubleTap()
+    let homeKick = app.buttons["homeScorePenaltyBtn"]
+    let awayKick = app.buttons["awayScorePenaltyBtn"]
+    self.assertPenaltyKicker(homeKick, inactive: awayKick)
+    XCTAssertFalse(app.buttons["awayMissPenaltyBtn"].exists)
+    homeKick.doubleTap()
+    self.assertPenaltyKicker(awayKick, inactive: homeKick)
+    XCTAssertFalse(app.buttons["homeMissPenaltyBtn"].exists)
+    XCTAssertEqual(app.staticTexts["homePenaltyTally"].label, "1 scored, 1 taken")
+    XCTAssertEqual(app.staticTexts["awayPenaltyTally"].label, "0 scored, 0 taken")
   }
 }
 
 extension RefWatch_Watch_AppUITests {
+  @discardableResult
+  private func tapHomeFirstKicker(in app: XCUIApplication) -> String {
+    let button = app.buttons["firstKickerHomeBtn"]
+    XCTAssertTrue(button.waitForExistence(timeout: 15), "Expected the Home first-kicker choice")
+    let team = button.label
+    button.tap()
+    return team
+  }
+
+  private func tapPenaltyOption(_ label: String, in app: XCUIApplication) {
+    let option = app.buttons[label]
+    guard option.waitForExistence(timeout: 5) else {
+      XCTFail("Could not find penalty action \(label)")
+      return
+    }
+    option.tap()
+  }
+
+  private func tapPenaltyControl(_ identifier: String, in app: XCUIApplication) {
+    let button = app.buttons[identifier]
+    self.waitForPenaltyControl(button)
+    button.tap()
+  }
+
+  private func assertPenaltyKicker(_ active: XCUIElement, inactive: XCUIElement) {
+    self.waitForPenaltyControl(active)
+    XCTAssertFalse(inactive.exists)
+  }
+
+  private func waitForPenaltyControl(_ button: XCUIElement) {
+    XCTAssertTrue(button.waitForExistence(timeout: 10), "Expected the \(button.identifier) penalty control")
+    let canTap = XCTNSPredicateExpectation(
+      predicate: NSPredicate(format: "enabled == true AND hittable == true"),
+      object: button)
+    XCTAssertEqual(
+      XCTWaiter.wait(for: [canTap], timeout: 5), .completed, "Expected \(button.identifier) to be enabled and hittable")
+  }
+
+  private func attachPenaltyScreen(in app: XCUIApplication, named name: String) {
+    let attachment = XCTAttachment(screenshot: app.screenshot())
+    attachment.name = name
+    attachment.lifetime = .keepAlways
+    self.add(attachment)
+  }
+
   private func tapStartFlow(in app: XCUIApplication) {
     let startRow = app.buttons["startRow"]
     if self.tapIfExists(startRow, timeout: 3) { return }

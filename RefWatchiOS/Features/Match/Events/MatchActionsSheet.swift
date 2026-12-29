@@ -24,6 +24,7 @@ struct MatchActionsSheet: View {
   @State private var showEndPeriodConfirm = false
   @State private var showFullTime = false
   @State private var showResetConfirm = false
+  @State private var showResetFailure = false
   @State private var showAbandonConfirm = false
   @Environment(\.dismiss) private var dismiss
 
@@ -125,6 +126,11 @@ struct MatchActionsSheet: View {
         isPresented: self.$showResetConfirm,
         actions: self.resetAlertActions,
         message: self.resetAlertMessage)
+      .alert("Couldn’t Reset Match", isPresented: self.$showResetFailure) {
+        Button("OK", role: .cancel) {}
+      } message: {
+        Text("Your match is still open. Its score and events are unchanged.")
+      }
       .alert(
         "Abandon Match",
         isPresented: self.$showAbandonConfirm,
@@ -156,7 +162,10 @@ extension MatchActionsSheet {
   private func resetAlertActions() -> some View {
     Button("Cancel", role: .cancel) {}
     Button("Reset", role: .destructive) {
-      self.matchViewModel.resetMatch()
+      guard self.matchViewModel.resetMatch() else {
+        self.showResetFailure = true
+        return
+      }
       self.dismiss()
     }
   }

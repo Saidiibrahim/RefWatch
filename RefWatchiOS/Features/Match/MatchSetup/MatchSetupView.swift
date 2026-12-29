@@ -38,6 +38,7 @@ struct MatchSetupView: View {
   @State private var penaltyRounds: Int
 
   @State private var showKickoffFirstHalf: Bool = false
+  @State private var showStartFailure = false
   @State private var originalSnapshot: SetupSnapshot
 
   private struct SetupSnapshot {
@@ -134,6 +135,11 @@ struct MatchSetupView: View {
       }
     }
     .navigationTitle("Match Setup")
+    .alert("Couldn’t Start Match", isPresented: self.$showStartFailure) {
+      Button("OK", role: .cancel) {}
+    } message: {
+      Text("The previous match couldn’t be cleared. Your setup is still here. Try again.")
+    }
     .sheet(isPresented: self.$showingHomeTeamPicker) {
       TeamPickerSheet(teamStore: self.teamStore) { team in
         self.selectedHomeTeam = team
@@ -304,13 +310,13 @@ struct MatchSetupView: View {
       Button {
         self.startMatch()
       } label: {
-        Label("Start Match", systemImage: "play.circle.fill")
+        Label(self.matchViewModel.hasMatchToResume ? "Resume Current Match" : "Start Match", systemImage: "play.circle.fill")
           .font(.headline)
           .frame(maxWidth: .infinity, minHeight: 32)
       }
       .buttonStyle(.borderedProminent)
       .controlSize(.large)
-      .disabled(!self.isValid || self.showKickoffFirstHalf)
+      .disabled((!self.matchViewModel.hasMatchToResume && !self.isValid) || self.showKickoffFirstHalf)
       .padding(.horizontal)
       .padding(.vertical, 10)
       .background(.bar)
@@ -455,6 +461,10 @@ struct MatchSetupView: View {
   }
 
   private func startMatch() {
+    if self.matchViewModel.hasMatchToResume {
+      self.onStarted?(self.matchViewModel)
+      return
+    }
     let currentScheduledMatch = self.latestScheduledMatch()
     let lockedHomeTeam = currentScheduledMatch?.homeTeam.trimmingCharacters(in: .whitespacesAndNewlines)
     let lockedAwayTeam = currentScheduledMatch?.awayTeam.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -487,7 +497,10 @@ struct MatchSetupView: View {
     match.venueName = self.selectedVenue?.name
 
     self.matchViewModel.newMatch = match
-    self.matchViewModel.createMatch()
+    guard self.matchViewModel.createMatch() else {
+      self.showStartFailure = true
+      return
+    }
     // Defer kickoff + start to first-half kickoff sheet
     self.showKickoffFirstHalf = true
   }

@@ -330,6 +330,178 @@ final class ActiveMatchSessionRestoreTests: XCTestCase {
     XCTAssertFalse(restored.currentMatch?.awayMatchSheet?.hasAnyEntries ?? true)
   }
 
+  func testShootout_whenKicksAreCorrected_persistsOnlyCoherentTurnsAndRestoresTheWinner() throws {
+    let store = InMemoryActiveMatchSessionStore()
+    let model = makeViewModel(store: store)
+    model.configureMatch(duration: 90, periods: 2, halfTimeLength: 15, hasExtraTime: false, hasPenalties: true)
+    model.createMatch()
+    XCTAssertFalse(model.startPenalties(withFirstKicker: .away))
+    model.recordGoal(team: .home, goalType: .regular)
+    model.recordGoal(team: .away, goalType: .regular)
+    XCTAssertNotNil(model.pendingConfirmation)
+    model.waitingForPenaltiesStart = true
+    let beforeStart = store.writes.count
+    XCTAssertTrue(model.startPenalties(withFirstKicker: .away))
+    XCTAssertEqual(store.writes.count, beforeStart + 1)
+    XCTAssertNil(model.pendingConfirmation)
+    XCTAssertFalse(model.startPenalties(withFirstKicker: .home))
+    XCTAssertFalse(model.finishDecidedShootout(forTurn: model.penaltyTurnID))
+    let firstTurn = model.penaltyTurnID
+    XCTAssertFalse(model.recordPenaltyAttempt(team: .home, result: .missed, forTurn: firstTurn))
+    XCTAssertTrue(model.recordPenaltyAttempt(team: .away, result: .scored, forTurn: firstTurn))
+    XCTAssertFalse(model.recordPenaltyAttempt(team: .away, result: .scored, forTurn: firstTurn))
+    XCTAssertTrue(model.undoLastPenaltyAttempt())
+    XCTAssertFalse(model.recordPenaltyAttempt(team: .away, result: .scored, forTurn: firstTurn))
+    XCTAssertEqual(store.writes.count, beforeStart + 3)
+
+    for _ in 0..<3 {
+      XCTAssertTrue(model.recordPenaltyAttempt(team: .away, result: .scored, forTurn: model.penaltyTurnID))
+      XCTAssertTrue(model.recordPenaltyAttempt(team: .home, result: .missed, forTurn: model.penaltyTurnID))
+    }
+    XCTAssertTrue(model.isPenaltyShootoutDecided)
+    XCTAssertEqual(model.penaltyWinner, .away)
+    XCTAssertFalse(model.recordPenaltyAttempt(team: .away, result: .scored))
+    let decidedTurn = model.penaltyTurnID
+    XCTAssertEqual(store.writes.count, beforeStart + 9)
+
+    let restored = makeViewModel(store: store)
+    XCTAssertTrue(restored.restorePersistedActiveMatchSessionIfAvailable())
+    XCTAssertTrue(restored.penaltyShootoutActive)
+    XCTAssertEqual(restored.penaltyWinner, .away)
+    XCTAssertFalse(restored.finishDecidedShootout(forTurn: decidedTurn))
+    XCTAssertTrue(restored.undoLastPenaltyAttempt())
+    XCTAssertFalse(restored.isPenaltyShootoutDecided)
+    XCTAssertNil(restored.penaltyWinner)
+    XCTAssertEqual(restored.nextPenaltyTeam, .home)
+    XCTAssertTrue(restored.recordPenaltyAttempt(team: .home, result: .missed, forTurn: restored.penaltyTurnID))
+    let endTurn = restored.penaltyTurnID
+    let beforeEnd = store.writes.count
+    XCTAssertTrue(restored.finishDecidedShootout(forTurn: endTurn))
+    XCTAssertEqual(store.writes.count, beforeEnd + 1)
+    XCTAssertFalse(restored.finishDecidedShootout(forTurn: endTurn))
+    XCTAssertFalse(restored.undoLastPenaltyAttempt())
+
+    let fullTime = makeViewModel(store: store)
+    XCTAssertTrue(fullTime.restorePersistedActiveMatchSessionIfAvailable())
+    XCTAssertTrue(fullTime.isFullTime)
+    XCTAssertFalse(fullTime.penaltyShootoutActive)
+    XCTAssertFalse(fullTime.startPenalties(withFirstKicker: .home))
+    for snapshot in store.writes.dropFirst(beforeStart) {
+      let state = snapshot.penaltyState
+      XCTAssertTrue(state.hasChosenFirstKicker)
+      XCTAssertEqual(state.firstKicker, .away)
+      XCTAssertEqual(state.homeTaken, state.homeResults.count)
+      XCTAssertEqual(state.awayTaken, state.awayResults.count)
+      XCTAssertEqual(state.attemptStack.count, state.homeTaken + state.awayTaken)
+      var attempts = 0
+      var starts = 0
+      var ends = 0
+      for event in snapshot.matchEvents {
+        switch event.eventType {
+        case .penaltyAttempt: attempts += 1
+        case .penaltiesStart: starts += 1
+        case .penaltiesEnd: ends += 1
+        default: break
+        }
+      }
+      XCTAssertEqual(attempts, state.attemptStack.count)
+      XCTAssertEqual(starts, snapshot.penaltyStartEventLogged || snapshot.isFullTime ? 1 : 0)
+      XCTAssertEqual(ends, snapshot.isFullTime ? 1 : 0)
+      XCTAssertEqual(state.isActive, !snapshot.isFullTime)
+    }
+  }
+
+  func testMatchToResume_excludesDraftAndReset_butIncludesBreaksShootoutAndFullTime() {
+    let model = makeViewModel(store: InMemoryActiveMatchSessionStore())
+    model.configureMatch(duration: 90, periods: 2, halfTimeLength: 15, hasExtraTime: false, hasPenalties: true)
+    model.createMatch()
+    XCTAssertFalse(model.hasMatchToResume)
+    model.startMatch()
+    XCTAssertTrue(model.hasMatchToResume)
+    model.pauseMatch()
+    XCTAssertTrue(model.hasMatchToResume)
+    model.resumeMatch()
+    model.endCurrentPeriod()
+    XCTAssertTrue(model.hasMatchToResume)
+    model.startHalfTimeManually()
+    XCTAssertTrue(model.hasMatchToResume)
+    model.endHalfTimeManually()
+    XCTAssertTrue(model.hasMatchToResume)
+    model.startSecondHalfManually()
+    model.endCurrentPeriod()
+    XCTAssertTrue(model.hasMatchToResume)
+    XCTAssertTrue(model.startPenalties(withFirstKicker: .home))
+    XCTAssertTrue(model.hasMatchToResume)
+    for _ in 0..<3 {
+      model.recordPenaltyAttempt(team: .home, result: .scored)
+      model.recordPenaltyAttempt(team: .away, result: .missed)
+    }
+    XCTAssertTrue(model.finishDecidedShootout(forTurn: model.penaltyTurnID))
+    XCTAssertTrue(model.hasMatchToResume)
+    model.resetMatch()
+    XCTAssertFalse(model.hasMatchToResume)
+  }
+
+  func testReset_duringShootout_discardsSessionWithoutPublishingAnIntermediateKickoff() throws {
+    let store = InMemoryActiveMatchSessionStore()
+    let model = makeViewModel(store: store)
+    model.configureMatch(duration: 90, periods: 1, halfTimeLength: 15, hasExtraTime: false, hasPenalties: true)
+    model.createMatch()
+    model.startMatch()
+    model.recordGoal(team: .home, goalType: .regular)
+    model.recordGoal(team: .away, goalType: .regular)
+    model.endCurrentPeriod()
+    XCTAssertTrue(model.startPenalties(withFirstKicker: .away))
+    XCTAssertTrue(model.recordPenaltyAttempt(team: .away, result: .scored, forTurn: model.penaltyTurnID))
+    let writesBeforeReset = store.writes.count
+    XCTAssertEqual(try store.load()?.penaltyState.awayScored, 1)
+
+    model.resetMatch()
+
+    XCTAssertEqual(store.writes.count, writesBeforeReset)
+    XCTAssertNil(try store.load())
+    XCTAssertFalse(model.hasMatchToResume)
+    XCTAssertTrue(model.canStartMatch)
+    XCTAssertTrue(model.matchEvents.isEmpty)
+    XCTAssertEqual(model.currentMatch?.homeScore, 0)
+    XCTAssertEqual(model.currentMatch?.awayScore, 0)
+    XCTAssertFalse(model.penaltyShootoutActive)
+    XCTAssertFalse(model.hasChosenPenaltyFirstKicker)
+    XCTAssertEqual(model.awayPenaltiesTaken, 0)
+    XCTAssertEqual(model.awayPenaltiesScored, 0)
+    model.startMatch()
+    let restarted = try XCTUnwrap(store.load())
+    XCTAssertFalse(restarted.penaltyState.isActive)
+    XCTAssertTrue(restarted.penaltyState.attemptStack.isEmpty)
+    XCTAssertTrue(restarted.penaltyState.awayResults.isEmpty)
+    model.resetMatch()
+  }
+
+  func testCompoundActions_whenSaved_writeTheEventAndStatisticTogether() throws {
+    let store = InMemoryActiveMatchSessionStore()
+    let model = makeViewModel(store: store)
+    model.createMatch()
+    model.startMatch()
+    let before = store.writes.count
+    model.recordGoal(team: .home, goalType: .regular)
+    model.recordCard(team: .away, cardType: .yellow, recipientType: .player, reason: "Foul")
+    model.recordSubstitution(team: .home, playerOut: 8, playerIn: 16)
+    let changes = Array(store.writes.dropFirst(before))
+    XCTAssertEqual(changes.count, 3)
+    XCTAssertEqual(changes.map(\.match.homeScore), [1, 1, 1])
+    XCTAssertEqual(changes.map(\.match.awayYellowCards), [0, 1, 1])
+    XCTAssertEqual(changes.map(\.match.homeSubs), [0, 0, 1])
+    let afterFirst = try XCTUnwrap(changes.first?.matchEvents.count)
+    XCTAssertEqual(changes.last?.matchEvents.count, afterFirst + 2)
+    for _ in 0..<3 { XCTAssertTrue(model.undoLastUserEvent()) }
+    let undos = Array(store.writes.dropFirst(before + 3))
+    XCTAssertEqual(undos.count, 3)
+    XCTAssertEqual(undos.map(\.match.homeScore), [1, 1, 0])
+    XCTAssertEqual(undos.map(\.match.awayYellowCards), [1, 0, 0])
+    XCTAssertEqual(undos.map(\.match.homeSubs), [0, 0, 0])
+    XCTAssertEqual(undos.map(\.matchEvents.count), [afterFirst + 1, afterFirst, afterFirst - 1])
+  }
+
   private func makeViewModel(store: InMemoryActiveMatchSessionStore) -> MatchViewModel {
     MatchViewModel(
       history: MockMatchHistoryService(),
@@ -357,6 +529,7 @@ final class ActiveMatchSessionRestoreTests: XCTestCase {
 
 @MainActor
 private final class InMemoryActiveMatchSessionStore: ActiveMatchSessionStoring {
+  private(set) var writes = [ActiveMatchSessionSnapshot]()
   private var snapshot: ActiveMatchSessionSnapshot?
 
   func load() throws -> ActiveMatchSessionSnapshot? {
@@ -364,6 +537,7 @@ private final class InMemoryActiveMatchSessionStore: ActiveMatchSessionStoring {
   }
 
   func save(_ snapshot: ActiveMatchSessionSnapshot) throws {
+    writes.append(snapshot)
     self.snapshot = snapshot
   }
 

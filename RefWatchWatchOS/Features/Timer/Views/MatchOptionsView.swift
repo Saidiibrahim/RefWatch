@@ -16,41 +16,30 @@ struct MatchOptionsView: View {
   @Environment(\.theme) private var theme
 
   // State for controlling alert presentations
-  @State private var showingResetConfirmation = false
+  @State private var showingDiscardConfirmation = false
+  @State private var showingDiscardFailure = false
   @State private var showingAbandonConfirmation = false
 
   var body: some View {
     NavigationStack {
       List {
         Section("Options") {
-          // Home option
-          ActionButton(
-            title: "Home",
-            icon: "house",
-            color: self.theme.colors.matchPositive)
-          {
-            self.matchViewModel.navigateHome()
-            self.lifecycle?.resetToStart()
-            self.dismiss()
-          }
-
-          // Reset match option
-          ActionButton(
-            title: "Reset match",
-            icon: "trash",
-            color: self.theme.colors.accentMuted)
-          {
-            self.showingResetConfirmation = true
-          }
-
-          // Abandon match option
           ActionButton(
             title: "Abandon match",
             icon: "xmark.circle",
-            color: self.theme.colors.matchCritical)
+            color: self.theme.colors.accentMuted)
           {
             self.showingAbandonConfirmation = true
           }
+
+          ActionButton(
+            title: "Discard match",
+            icon: "trash",
+            color: self.theme.colors.matchCritical)
+          {
+            self.showingDiscardConfirmation = true
+          }
+          .accessibilityIdentifier("discardMatchOption")
         }
       }
       .listStyle(.carousel)
@@ -58,15 +47,23 @@ struct MatchOptionsView: View {
       .background(self.theme.colors.backgroundPrimary)
     }
     .tint(self.theme.colors.accentSecondary)
-    .alert("Reset Match", isPresented: self.$showingResetConfirmation) {
+    .alert("Discard Match?", isPresented: self.$showingDiscardConfirmation) {
       Button("Cancel", role: .cancel) {}
-      Button("Reset", role: .destructive) {
-        self.matchViewModel.resetMatch()
+      Button("Discard", role: .destructive) {
+        guard self.matchViewModel.navigateHome() else {
+          self.showingDiscardFailure = true
+          return
+        }
         self.lifecycle?.resetToStart()
         self.dismiss()
       }
     } message: {
-      Text("This will reset all match data including score, cards, and events. This action cannot be undone.")
+      Text("Return to Start without saving the score or events. This cannot be undone.")
+    }
+    .alert("Couldn’t Discard Match", isPresented: self.$showingDiscardFailure) {
+      Button("OK", role: .cancel) {}
+    } message: {
+      Text("Your match is still open. Try again when you’re ready.")
     }
     .alert("Abandon Match", isPresented: self.$showingAbandonConfirmation) {
       Button("Cancel", role: .cancel) {}
@@ -75,7 +72,7 @@ struct MatchOptionsView: View {
         self.dismiss()
       }
     } message: {
-      Text("This will end the match immediately and record it as abandoned. This action cannot be undone.")
+      Text("End play now and review the result at Full Time.")
     }
   }
 }

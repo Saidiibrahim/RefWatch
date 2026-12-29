@@ -80,10 +80,12 @@ final class MatchViewModel_BackgroundRuntimeTests: XCTestCase {
     viewModel.newMatch.awayTeam = "Away"
     viewModel.createMatch()
     viewModel.startMatch()
+    runtimeSpy.resetHistory()
 
     viewModel.resetMatch()
 
-    XCTAssertEqual(runtimeSpy.endReasons.last, .reset)
+    XCTAssertEqual(runtimeSpy.endReasons, [.reset])
+    XCTAssertTrue(runtimeSpy.beginCalls.isEmpty)
   }
 
   @MainActor

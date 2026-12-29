@@ -9,13 +9,24 @@ final class MatchFlowParityUITests: XCTestCase {
         app.launchRefWatch()
     }
 
-    private func startDefaultMatch() {
+    private func startDefaultMatch(penaltiesEnabled: Bool = false) {
         let startCell = app.cells.staticTexts["Start Match"]
         XCTAssertTrue(startCell.waitForExistence(timeout: 4))
         startCell.tap()
 
         let startButton = app.buttons["Start Match"]
         XCTAssertTrue(startButton.waitForExistence(timeout: 3))
+        if penaltiesEnabled {
+            let penalties = app.switches["Penalties"]
+            for _ in 0..<5 where !penalties.isHittable { app.swipeUp() }
+            XCTAssertTrue(penalties.isHittable)
+            XCTAssertEqual(app.switches["Extra Time"].value as? String, "0")
+            XCTAssertEqual(penalties.value as? String, "0")
+            // The SwiftUI list exposes the entire row as a switch.
+            penalties.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+            XCTAssertTrue(app.staticTexts["Initial rounds"].waitForExistence(timeout: 4))
+            XCTAssertEqual(penalties.value as? String, "1")
+        }
         startButton.tap()
 
         // Kickoff sheet should appear for first half
@@ -96,22 +107,7 @@ final class MatchFlowParityUITests: XCTestCase {
 
     func testDismissedSecondHalfKickoff_reopensFromActionsAndStartsPlay() {
         startDefaultMatch()
-        app.navigationBars.buttons["Actions"].tap()
-        let end = app.cells.buttons["End Current Period"]
-        XCTAssertTrue(end.waitForExistence(timeout: 4))
-        end.tap()
-        let yes = app.buttons["Yes"]
-        XCTAssertTrue(yes.waitForExistence(timeout: 4))
-        yes.tap()
-        let halftime = app.buttons["Start Half‑time"]
-        XCTAssertTrue(halftime.waitForExistence(timeout: 4))
-        XCTAssertFalse(app.buttons["Start"].exists)
-        halftime.tap()
-        let finishBreak = app.buttons["End Half‑time"]
-        XCTAssertTrue(finishBreak.waitForExistence(timeout: 4))
-        finishBreak.tap()
-        XCTAssertTrue(yes.waitForExistence(timeout: 4))
-        yes.tap()
+        advanceToSecondHalfKickoff()
 
         let kickoff = app.buttons["awayTeamButton"]
         XCTAssertTrue(kickoff.waitForExistence(timeout: 5))
@@ -131,5 +127,101 @@ final class MatchFlowParityUITests: XCTestCase {
         XCTAssertTrue(kickoff.waitForNonExistence(timeout: 4))
         XCTAssertTrue(app.staticTexts["Second Half"].waitForExistence(timeout: 4))
         XCTAssertTrue(app.buttons["Pause"].isHittable)
+    }
+
+    func testPenaltiesWithoutExtraTime_resumeUndoAndSaveOneMatch() {
+        startDefaultMatch(penaltiesEnabled: true)
+        advanceToSecondHalfKickoff()
+        tapEnabled(app.buttons["awayTeamButton"])
+        tapEnabled(app.buttons["Start"])
+        XCTAssertTrue(app.buttons["awayTeamButton"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Second Half"].waitForExistence(timeout: 5))
+        endCurrentPeriod()
+
+        let firstKicker = app.buttons["firstKickerHomeBtn"]
+        tapEnabled(firstKicker)
+        XCTAssertTrue(firstKicker.waitForNonExistence(timeout: 5))
+        let homeScore = app.buttons["homeScorePenaltyBtn"]
+        let awayMiss = app.buttons["awayMissPenaltyBtn"]
+        let end = app.buttons["endShootoutButton"]
+        let winner = app.staticTexts["penaltyWinner"]
+        XCTAssertTrue(homeScore.waitForExistence(timeout: 5))
+        XCTAssertTrue(homeScore.isEnabled)
+        XCTAssertFalse(awayMiss.exists && awayMiss.isEnabled)
+        XCTAssertFalse(end.exists && end.isEnabled)
+        attachShootoutScreenshot("Shootout ready")
+
+        tapEnabled(homeScore)
+        tapEnabled(app.navigationBars.buttons["Close"])
+        XCTAssertTrue(homeScore.waitForNonExistence(timeout: 5))
+        let resume = app.buttons["Resume Shootout"]
+        tapEnabled(resume)
+        XCTAssertTrue(awayMiss.waitForExistence(timeout: 5))
+        tapEnabled(app.navigationBars.buttons["Close"])
+        XCTAssertTrue(resume.waitForExistence(timeout: 5))
+        tapEnabled(app.navigationBars["Match Timer"].buttons.firstMatch)
+        let active = app.descendants(matching: .any)["resumeActiveMatch"].firstMatch
+        XCTAssertTrue(active.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.cells.staticTexts["Start Match"].exists)
+        tapEnabled(active)
+        XCTAssertFalse(firstKicker.exists)
+        XCTAssertTrue(awayMiss.waitForExistence(timeout: 5))
+        XCTAssertFalse(homeScore.exists && homeScore.isEnabled)
+        tapEnabled(awayMiss)
+
+        for _ in 0..<2 {
+            tapEnabled(homeScore)
+            tapEnabled(awayMiss)
+        }
+        XCTAssertTrue(winner.waitForExistence(timeout: 5))
+        XCTAssertTrue(winner.label.contains("Home"))
+        XCTAssertTrue(end.isEnabled)
+
+        tapEnabled(app.buttons["undoPenaltyButton"])
+        XCTAssertTrue(winner.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(end.exists && end.isEnabled)
+        XCTAssertFalse(homeScore.exists && homeScore.isEnabled)
+        tapEnabled(awayMiss)
+        XCTAssertTrue(winner.waitForExistence(timeout: 5))
+        attachShootoutScreenshot("Shootout decided")
+
+        tapEnabled(end)
+        XCTAssertTrue(app.navigationBars["Full Time"].waitForExistence(timeout: 5))
+        tapEnabled(app.buttons["End Match"])
+        tapEnabled(app.alerts["End Match"].buttons["End"])
+        tapEnabled(app.buttons["See All History"])
+        let results = app.cells.staticTexts.matching(identifier: "Home vs Away")
+        XCTAssertTrue(results.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(results.count, 1)
+    }
+
+    private func advanceToSecondHalfKickoff() {
+        endCurrentPeriod()
+        let halftime = app.buttons["Start Half‑time"]
+        XCTAssertTrue(halftime.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Start"].exists)
+        tapEnabled(halftime)
+        tapEnabled(app.buttons["End Half‑time"])
+        tapEnabled(app.buttons["Yes"])
+    }
+
+    private func endCurrentPeriod() {
+        tapEnabled(app.navigationBars.buttons["Actions"])
+        tapEnabled(app.cells.buttons["End Current Period"])
+        tapEnabled(app.buttons["Yes"])
+    }
+
+    private func tapEnabled(_ button: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(button.waitForExistence(timeout: 5), "Expected \(button)", file: file, line: line)
+        XCTAssertTrue(button.isHittable, "Expected \(button) to be reachable", file: file, line: line)
+        XCTAssertTrue(button.isEnabled, "Expected \(button) to be enabled", file: file, line: line)
+        button.tap()
+    }
+
+    private func attachShootoutScreenshot(_ name: String) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 }

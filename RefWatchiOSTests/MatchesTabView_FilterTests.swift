@@ -6,6 +6,22 @@ import RefWatchCore
 @Suite("MatchesTabView Filtering")
 struct MatchesTabViewFilterTests {
 
+    @Test("Includes local midnight and early fixtures across daylight-saving boundaries")
+    func includesStartOfNextDayAcrossClockChanges() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "Australia/Adelaide"))
+        for (month, day) in [(4, 5), (10, 4), (12, 28)] {
+            let now = try #require(calendar.date(from: DateComponents(year: 2026, month: month, day: day, hour: 8)))
+            let tomorrow = try #require(calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: now)))
+            let fixtures = [-1, 0, 1_800].map {
+                ScheduledMatch(homeTeam: "Home", awayTeam: "Away", kickoff: tomorrow.addingTimeInterval(Double($0)))
+            }
+            let groups = MatchesTabView.partitionSchedules(fixtures, now: now, calendar: calendar)
+            #expect(groups.today.map(\.id) == [fixtures[0].id])
+            #expect(groups.upcoming.map(\.id) == [fixtures[1].id, fixtures[2].id])
+        }
+    }
+
     @Test("Excludes completed from upcoming")
     func excludesCompletedFromUpcoming() {
         let now = Date()

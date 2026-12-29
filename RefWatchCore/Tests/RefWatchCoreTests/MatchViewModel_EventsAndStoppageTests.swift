@@ -338,6 +338,7 @@ final class MatchViewModel_EventsAndStoppageTests: XCTestCase {
         let lifecycleHaptics = MatchLifecycleHapticsSpy()
         let vm = MatchViewModel(lifecycleHaptics: lifecycleHaptics)
         vm.currentMatch = Match(duration: 90, numberOfPeriods: 2, halfTimeLength: 15, hasExtraTime: false, hasPenalties: true)
+        vm.waitingForPenaltiesStart = true
         XCTAssertTrue(vm.startPenalties(withFirstKicker: .home))
 
         let cancelCountBeforeEndingPenalties = lifecycleHaptics.cancelCount
