@@ -23,6 +23,7 @@ final class AggregateDeltaCoordinator: AggregateDeltaHandling {
   private let scheduleRepository: AggregateScheduleApplying
   private let ackStore: AggregateDeltaAckStoring
   private let snapshotRefreshHandler: () -> Void
+  private let diagnosticsNotifications: NotificationCenter
   private let decoder = AggregateSyncCoding.makeDecoder()
   private let log = Logger(subsystem: "RefWatchiOS", category: "aggregateDelta")
 
@@ -32,7 +33,8 @@ final class AggregateDeltaCoordinator: AggregateDeltaHandling {
     venueRepository: AggregateVenueApplying,
     scheduleRepository: AggregateScheduleApplying,
     ackStore: AggregateDeltaAckStoring,
-    snapshotRefreshHandler: @escaping () -> Void)
+    snapshotRefreshHandler: @escaping () -> Void,
+    diagnosticsNotifications: NotificationCenter = .default)
   {
     self.teamRepository = teamRepository
     self.competitionRepository = competitionRepository
@@ -40,6 +42,7 @@ final class AggregateDeltaCoordinator: AggregateDeltaHandling {
     self.scheduleRepository = scheduleRepository
     self.ackStore = ackStore
     self.snapshotRefreshHandler = snapshotRefreshHandler
+    self.diagnosticsNotifications = diagnosticsNotifications
   }
 
   func processDelta(_ envelope: AggregateDeltaEnvelope) async throws {
@@ -68,7 +71,7 @@ final class AggregateDeltaCoordinator: AggregateDeltaHandling {
         action=\(envelope.action.rawValue, privacy: .public) \
         error=\(error.localizedDescription, privacy: .public)
         """)
-      NotificationCenter.default.post(
+      self.diagnosticsNotifications.post(
         name: .syncNonrecoverableError,
         object: nil,
         userInfo: [

@@ -179,7 +179,7 @@ struct SubstitutionFlow: View {
     return MatchParticipantSelectionResolver.resolve(
       match: match,
       team: self.teamSide,
-      libraryTeams: self.matchViewModel.libraryTeams,
+      libraryTeams: self.matchViewModel.participantLibraryTeams,
       events: self.matchViewModel.matchEvents)
   }
 

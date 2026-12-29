@@ -12,7 +12,7 @@ final class MatchSheetImportUITests: XCTestCase {
   func testHomeSideImportReviewApplyAndSave() throws {
     self.launchApp(importMode: "success")
 
-    try self.openUpcomingMatchEditor()
+    self.openUpcomingMatchEditor()
     self.fillTeams(home: "Metro FC", away: "Rivals FC")
     self.assertLegacySourceTeamUIAbsent()
     self.assertNameAutofillButtonsVisible()
@@ -56,7 +56,7 @@ final class MatchSheetImportUITests: XCTestCase {
   func testSaveWithoutMatchSheets() throws {
     self.launchApp(importMode: "success")
 
-    try self.openUpcomingMatchEditor()
+    self.openUpcomingMatchEditor()
     self.fillTeams(home: "Metro FC", away: "Rivals FC")
     self.assertLegacySourceTeamUIAbsent()
     self.assertNameAutofillButtonsVisible()
@@ -75,7 +75,7 @@ final class MatchSheetImportUITests: XCTestCase {
   func testSaveWithManualHomeSheetOnly() throws {
     self.launchApp(importMode: "success")
 
-    try self.openUpcomingMatchEditor()
+    self.openUpcomingMatchEditor()
     self.fillTeams(home: "Metro FC", away: "Rivals FC")
     self.assertLegacySourceTeamUIAbsent()
     self.assertNameAutofillButtonsVisible()
@@ -111,7 +111,7 @@ final class MatchSheetImportUITests: XCTestCase {
   func testImportFailureThenRetryShowsReview() throws {
     self.launchApp(importMode: "fail_once_then_success")
 
-    try self.openUpcomingMatchEditor()
+    self.openUpcomingMatchEditor()
     self.fillTeams(home: "Metro FC", away: "Rivals FC")
     self.assertLegacySourceTeamUIAbsent()
     self.assertNameAutofillButtonsVisible()
@@ -140,7 +140,7 @@ final class MatchSheetImportUITests: XCTestCase {
   func testTeamLibraryAutofillUsesFullCatalogAndUpdatesOnlySelectedNameField() throws {
     self.launchApp(importMode: "success")
 
-    try self.openUpcomingMatchEditor()
+    self.openUpcomingMatchEditor()
     self.assertLegacySourceTeamUIAbsent()
     self.assertNameAutofillButtonsVisible()
 
@@ -210,11 +210,9 @@ private extension MatchSheetImportUITests {
     self.app.launchRefWatch()
   }
 
-  func openUpcomingMatchEditor() throws {
+  func openUpcomingMatchEditor() {
     let addButton = self.app.buttons["Add Upcoming"]
-    guard addButton.waitForExistence(timeout: 5) else {
-      throw XCTSkip("The signed-in matches shell did not expose the upcoming-match editor.")
-    }
+    XCTAssertTrue(addButton.waitForExistence(timeout: 8), "The signed-in shell must expose the upcoming-match editor.")
     addButton.tap()
     let navigationBar = self.app.navigationBars["Upcoming Match"]
     let homeField = self.app.textFields["Home Team"]

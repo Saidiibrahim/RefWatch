@@ -21,6 +21,7 @@ final class BackendVenueLibraryRepository: VenueLibraryStoring {
   private let backlog: VenueLibrarySyncBacklogStoring
   private let log = AppLog.supabase
   private let dateProvider: () -> Date
+  private let diagnosticsNotifications: NotificationCenter
   private let isoFormatter: ISO8601DateFormatter
 
   private var authCancellable: AnyCancellable?
@@ -39,6 +40,7 @@ final class BackendVenueLibraryRepository: VenueLibraryStoring {
     authStateProvider: AuthStateProviding,
     api: VenueRemoteServing,
     backlog: VenueLibrarySyncBacklogStoring,
+    diagnosticsNotifications: NotificationCenter = .default,
     dateProvider: @escaping () -> Date = Date.init)
   {
     self.store = store
@@ -46,6 +48,7 @@ final class BackendVenueLibraryRepository: VenueLibraryStoring {
     self.api = api
     self.backlog = backlog
     self.dateProvider = dateProvider
+    self.diagnosticsNotifications = diagnosticsNotifications
     self.isoFormatter = {
       let formatter = ISO8601DateFormatter()
       formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -135,13 +138,6 @@ extension BackendVenueLibraryRepository {
       self.processingTask = nil
       self.pendingPushes.removeAll()
       self.pendingDeletions.removeAll()
-      self.backlog.clearAll()
-      do {
-        try self.store.wipeAllForLogout()
-        self.log.notice("Cleared local venue library after sign-out")
-      } catch {
-        self.log.error("Failed to wipe venues on sign-out: \(error.localizedDescription, privacy: .public)")
-      }
       publishSyncStatus()
 
     case let .signedIn(userId, _, _):
@@ -441,7 +437,7 @@ extension BackendVenueLibraryRepository {
       "signedIn": self.ownerUUID != nil,
       "timestamp": self.dateProvider(),
     ]
-    NotificationCenter.default.post(name: .syncStatusUpdate, object: nil, userInfo: info)
+    diagnosticsNotifications.post(name: .syncStatusUpdate, object: nil, userInfo: info)
   }
 
   private func applyOwnerIdentityIfNeeded(to record: VenueRecord) {

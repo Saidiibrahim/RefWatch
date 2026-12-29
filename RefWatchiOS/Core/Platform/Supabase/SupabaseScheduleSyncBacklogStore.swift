@@ -17,11 +17,12 @@ protocol ScheduleSyncBacklogStoring: AnyObject {
 
 final class BackendScheduleSyncBacklogStore: ScheduleSyncBacklogStoring {
   private let defaults: UserDefaults
-  private let key = "com.refzone.supabase.schedule.pendingdeletes"
+  private let key: String
   private let queue = DispatchQueue(label: "com.refzone.supabase.schedule.backlog")
 
-  init(defaults: UserDefaults = .standard) {
+  init(defaults: UserDefaults = .standard, scope: String? = nil) {
     self.defaults = defaults
+    key = scope.map { "RefWatch.accounts.\($0).scheduleBacklog" } ?? "com.refzone.supabase.schedule.pendingdeletes"
   }
 
   func loadPendingDeletionIDs() -> Set<UUID> {

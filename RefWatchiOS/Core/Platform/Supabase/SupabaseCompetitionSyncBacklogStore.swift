@@ -26,11 +26,12 @@ protocol CompetitionLibrarySyncBacklogStoring: AnyObject {
 /// UserDefaults-backed implementation of competition sync backlog storage
 final class BackendCompetitionSyncBacklogStore: CompetitionLibrarySyncBacklogStoring {
     private let defaults: UserDefaults
-    private let key = "com.refzone.supabase.competitionlibrary.pendingdeletes"
+    private let key: String
     private let queue = DispatchQueue(label: "com.refzone.supabase.competitionlibrary.backlog")
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, scope: String? = nil) {
         self.defaults = defaults
+        key = scope.map { "RefWatch.accounts.\($0).competitionBacklog" } ?? "com.refzone.supabase.competitionlibrary.pendingdeletes"
     }
 
     func loadPendingDeletionIDs() -> Set<UUID> {

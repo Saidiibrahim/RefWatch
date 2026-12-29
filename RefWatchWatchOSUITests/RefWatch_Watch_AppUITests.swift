@@ -226,16 +226,34 @@ extension RefWatch_Watch_AppUITests {
 
     XCTAssertTrue(app.staticTexts["Half Time"].waitForExistence(timeout: 20))
   }
+
+  @MainActor
+  func testLaunchWithPendingFinalSaveOffersRetryThenReturnsToIdle() {
+    let app = XCUIApplication()
+    app.launchEnvironment["REFWATCH_ACTIVE_MATCH_SNAPSHOT_BASE64"] = encodedSnapshot(
+      currentPeriod: 2,
+      matchTime: "90:00",
+      pendingFinalSave: true)
+    app.launchRefWatch()
+
+    let retry = app.buttons["fullTimeCompleteMatchButton"]
+    XCTAssertTrue(retry.waitForExistence(timeout: 20))
+    XCTAssertTrue(retry.label.contains("Retry Save"))
+    retry.tap()
+    self.assertIdle(in: app)
+  }
 }
 
 private func encodedSnapshot(
   currentPeriod: Int,
   waitingForHalfTimeStart: Bool = false,
   waitingForPenaltiesStart: Bool = false,
-  matchTime: String = "00:00"
+  matchTime: String = "00:00",
+  pendingFinalSave: Bool = false
 ) -> String {
+  let match = EncodedMatch(homeTeam: "Home", awayTeam: "Away", hasExtraTime: true, hasPenalties: true)
   let snapshot = EncodedActiveMatchSessionSnapshot(
-    match: EncodedMatch(homeTeam: "Home", awayTeam: "Away", hasExtraTime: true, hasPenalties: true),
+    match: match,
     currentPeriod: currentPeriod,
     isMatchInProgress: false,
     isHalfTime: false,
@@ -246,7 +264,7 @@ private func encodedSnapshot(
     waitingForET1Start: false,
     waitingForET2Start: false,
     waitingForPenaltiesStart: waitingForPenaltiesStart,
-    isFullTime: false,
+    isFullTime: pendingFinalSave,
     matchCompleted: false,
     displayState: EncodedActiveMatchDisplayState(
       matchTime: matchTime,
@@ -261,7 +279,8 @@ private func encodedSnapshot(
     matchEvents: [],
     penaltyState: EncodedPenaltyShootoutSnapshot(),
     timerState: EncodedTimerPersistenceState(),
-    penaltyStartEventLogged: false)
+    penaltyStartEventLogged: false,
+    pendingCompletion: pendingFinalSave ? EncodedPendingCompletion(match: match) : nil)
 
   let data = try! JSONEncoder().encode(snapshot)
   return data.base64EncodedString()
@@ -291,6 +310,7 @@ private struct EncodedActiveMatchSessionSnapshot: Codable {
   let timerState: EncodedTimerPersistenceState
   let penaltyStartEventLogged: Bool
   let savedAt: Date
+  let pendingCompletion: EncodedPendingCompletion?
 
   init(
     schemaVersion: Int = 1,
@@ -315,7 +335,8 @@ private struct EncodedActiveMatchSessionSnapshot: Codable {
     penaltyState: EncodedPenaltyShootoutSnapshot,
     timerState: EncodedTimerPersistenceState,
     penaltyStartEventLogged: Bool,
-    savedAt: Date = Date())
+    savedAt: Date = Date(),
+    pendingCompletion: EncodedPendingCompletion? = nil)
   {
     self.schemaVersion = schemaVersion
     self.match = match
@@ -340,7 +361,15 @@ private struct EncodedActiveMatchSessionSnapshot: Codable {
     self.timerState = timerState
     self.penaltyStartEventLogged = penaltyStartEventLogged
     self.savedAt = savedAt
+    self.pendingCompletion = pendingCompletion
   }
+}
+
+private struct EncodedPendingCompletion: Codable {
+  var id = UUID()
+  var completedAt = Date()
+  let match: EncodedMatch
+  var events: [EncodedMatchEventRecord] = []
 }
 
 private struct EncodedActiveMatchDisplayState: Codable {

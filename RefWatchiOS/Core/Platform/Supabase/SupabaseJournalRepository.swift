@@ -1,278 +1,294 @@
-//
-//  BackendJournalRepository.swift
-//  RefWatchiOS
-//
-//  Supabase-backed implementation of JournalEntryStoring that keeps an
-//  in-memory cache and always uses the cloud as the source of truth.
-//
-
 import Combine
 import Foundation
 import OSLog
 import RefWatchCore
 
+/// Online-first assessment writes and an account-scoped in-memory read cache.
 @MainActor
 final class BackendJournalRepository: JournalEntryStoring {
-    private let api: JournalRemoteServing
-    private let authStateProvider: AuthStateProviding
-    private let dateProvider: () -> Date
-    private let log = AppLog.supabase
+  private struct DeletedAssessment {
+    let id: UUID
+    let matchId: UUID
+    let createdAt: Date
+    let updatedAt: Date
+    let confirmed: Bool
+  }
 
-    private var authCancellable: AnyCancellable?
-    private var ownerUUID: UUID?
-    private var pullTask: Task<Void, Never>?
+  private let api: JournalRemoteServing
+  private let authStateProvider: AuthStateProviding
+  private let dateProvider: () -> Date
+  private let log = AppLog.supabase
+  private static let versionFormatter: ISO8601DateFormatter = {
+    let formatter = ISO8601DateFormatter()
+    formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    return formatter
+  }()
 
-    private var entriesByMatch: [UUID: [JournalEntry]] = [:]
+  private var authCancellable: AnyCancellable?
+  private var ownerUUID: UUID?
+  private var accountGeneration = UUID()
+  private var mutationGeneration = UUID()
+  private var pullTask: Task<Void, Never>?
+  private var refreshAfterPull = false
+  private var cursor: Date? = BackendQuery.initialCollectionSyncFloor
+  private var entries: [UUID: JournalEntry] = [:]
+  private var tombstones: [UUID: DeletedAssessment] = [:]
 
-    init(
-        authStateProvider: AuthStateProviding,
-        api: JournalRemoteServing,
-        dateProvider: @escaping () -> Date = Date.init
-    ) {
-        self.api = api
-        self.authStateProvider = authStateProvider
-        self.dateProvider = dateProvider
+  init(
+    authStateProvider: AuthStateProviding,
+    api: JournalRemoteServing,
+    dateProvider: @escaping () -> Date = Date.init
+  ) {
+    self.api = api
+    self.authStateProvider = authStateProvider
+    self.dateProvider = dateProvider
+    authCancellable = authStateProvider.statePublisher
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] _ in Task { @MainActor in self?.refreshOwner() } }
+    refreshOwner()
+  }
 
-        if let userId = authStateProvider.currentUserId,
-           let uuid = UUID(uuidString: userId) {
-            ownerUUID = uuid
-            triggerPull()
-        }
+  deinit {
+    authCancellable?.cancel()
+    pullTask?.cancel()
+  }
 
-        authCancellable = authStateProvider.statePublisher
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] state in
-                Task { @MainActor in
-                    await self?.handleAuthState(state)
-                }
-            }
+  func loadEntries(for matchId: UUID) async throws -> [JournalEntry] {
+    refreshOwner()
+    triggerPull()
+    return entries.values.filter { $0.matchId == matchId }.sorted { $0.updatedAt > $1.updatedAt }
+  }
+
+  func loadLatest(for matchId: UUID) async throws -> JournalEntry? {
+    try await loadEntries(for: matchId).first
+  }
+
+  func loadRecent(limit: Int) async throws -> [JournalEntry] {
+    refreshOwner()
+    triggerPull()
+    return Array(entries.values.sorted { $0.updatedAt > $1.updatedAt }.prefix(max(1, limit)))
+  }
+
+  func upsert(_ entry: JournalEntry) async throws {
+    let owner = try requireOwner(operation: "save journal entry")
+    if let entryOwner = entry.ownerId, UUID(uuidString: entryOwner) != owner {
+      throw BackendAPIError.forbidden(message: "This assessment belongs to a different RefWatch account.")
     }
+    var owned = entry
+    owned.ownerId = owner.uuidString
+    _ = try await send(owned, owner: owner, base: entry.updatedAt)
+  }
 
-    deinit {
-        authCancellable?.cancel()
-        pullTask?.cancel()
+  func create(
+    matchId: UUID,
+    rating: Int?,
+    overall: String?,
+    wentWell: String?,
+    toImprove: String?
+  ) async throws -> JournalEntry {
+    let owner = try requireOwner(operation: "create journal entry")
+    let generation = accountGeneration
+    if let pullTask { await pullTask.value }
+    try checkAccount(owner, generation)
+    let now = dateProvider()
+    // There is one assessment identity per match, including a deleted assessment.
+    let deleted = tombstones.values.first { $0.matchId == matchId }
+    let entry = JournalEntry(
+      id: deleted?.id ?? UUID(),
+      matchId: matchId,
+      createdAt: deleted?.createdAt ?? now,
+      updatedAt: now,
+      ownerId: owner.uuidString,
+      rating: rating,
+      overall: overall,
+      wentWell: wentWell,
+      toImprove: toImprove)
+    let base = try await confirmedDeletionVersion(deleted, owner: owner, generation: generation)
+    try checkAccount(owner, generation)
+    return try await send(entry, owner: owner, base: base)
+  }
+
+  func delete(id: UUID) async throws {
+    let owner = try requireOwner(operation: "delete journal entry")
+    let generation = accountGeneration
+    let mutation = mutationGeneration
+    try await api.deleteAssessment(id: id)
+    try checkAccount(owner, generation)
+    let mayApply = mutation == mutationGeneration
+    mutationGeneration = UUID()
+    if mayApply, let removed = entries.removeValue(forKey: id) {
+      // Keep the ID and last known version while the authoritative tombstone is in flight.
+      tombstones[id] = .init(id: id, matchId: removed.matchId,
+        createdAt: removed.createdAt, updatedAt: removed.updatedAt, confirmed: false)
+      publishChange()
     }
+    triggerPull(afterMutation: true)
+  }
 
-    // MARK: - JournalEntryStoring
+  func deleteAll(for matchId: UUID) async throws {
+    _ = try requireOwner(operation: "delete journal entries")
+    let ids = entries.values.filter { $0.matchId == matchId }.map(\.id)
+    for id in ids { try await delete(id: id) }
+  }
 
-    func loadEntries(for matchId: UUID) async throws -> [JournalEntry] {
-        if entriesByMatch[matchId] == nil {
-            triggerPull(force: true)
-        } else {
-            triggerPull()
-        }
-        return entriesByMatch[matchId] ?? []
-    }
-
-    func loadLatest(for matchId: UUID) async throws -> JournalEntry? {
-        try await loadEntries(for: matchId).first
-    }
-
-    func loadRecent(limit: Int) async throws -> [JournalEntry] {
-        triggerPull()
-        let all = entriesByMatch.values.flatMap { $0 }
-        return Array(all.sorted(by: { $0.updatedAt > $1.updatedAt })
-            .prefix(max(1, limit)))
-    }
-
-    func upsert(_ entry: JournalEntry) async throws {
-        let owner = try requireOwnerUUID(operation: "save journal entry")
-        let now = dateProvider()
-        var requestEntry = entry
-        requestEntry.ownerId = owner.uuidString
-        requestEntry.updatedAt = now
-
-        let request = JournalRemoteContract.AssessmentRequest(
-            id: requestEntry.id,
-            matchId: requestEntry.matchId,
-            ownerId: owner,
-            rating: requestEntry.rating,
-            overall: requestEntry.overall,
-            wentWell: requestEntry.wentWell,
-            toImprove: requestEntry.toImprove,
-            createdAt: requestEntry.createdAt,
-            updatedAt: now
-        )
-
-        let result = try await api.syncAssessment(request)
-
-        requestEntry.updatedAt = result.updatedAt
-        cache(entry: requestEntry)
-        NotificationCenter.default.post(name: .journalDidChange, object: nil)
-        triggerPull()
-    }
-
-    func create(
-        matchId: UUID,
-        rating: Int?,
-        overall: String?,
-        wentWell: String?,
-        toImprove: String?
-    ) async throws -> JournalEntry {
-        let owner = try requireOwnerUUID(operation: "create journal entry")
-        let now = dateProvider()
-        var entry = JournalEntry(
-            matchId: matchId,
-            createdAt: now,
-            updatedAt: now,
-            ownerId: owner.uuidString,
-            rating: rating,
-            overall: overall,
-            wentWell: wentWell,
-            toImprove: toImprove
-        )
-
-        let request = JournalRemoteContract.AssessmentRequest(
-            id: entry.id,
-            matchId: entry.matchId,
-            ownerId: owner,
-            rating: entry.rating,
-            overall: entry.overall,
-            wentWell: entry.wentWell,
-            toImprove: entry.toImprove,
-            createdAt: entry.createdAt,
-            updatedAt: entry.updatedAt
-        )
-
-        let result = try await api.syncAssessment(request)
-
-        entry.updatedAt = result.updatedAt
-        cache(entry: entry)
-        NotificationCenter.default.post(name: .journalDidChange, object: nil)
-        triggerPull()
-        return entry
-    }
-
-    func delete(id: UUID) async throws {
-        _ = try requireOwnerUUID(operation: "delete journal entry")
-        try await api.deleteAssessment(id: id)
-        removeEntry(withId: id)
-        NotificationCenter.default.post(name: .journalDidChange, object: nil)
-        triggerPull()
-    }
-
-    func deleteAll(for matchId: UUID) async throws {
-        let entries = entriesByMatch[matchId] ?? []
-        for entry in entries {
-            try await delete(id: entry.id)
-        }
-    }
-
-    func wipeAllForLogout() async throws {
-        entriesByMatch.removeAll()
-        NotificationCenter.default.post(name: .journalDidChange, object: nil)
-    }
+  func wipeAllForLogout() async throws {
+    resetCache()
+    publishChange()
+  }
 }
 
-// MARK: - Auth Handling
-
 private extension BackendJournalRepository {
-    func handleAuthState(_ state: AuthState) async {
-        switch state {
-        case .signedOut:
-            ownerUUID = nil
-            pullTask?.cancel()
-            pullTask = nil
-            entriesByMatch.removeAll()
-            NotificationCenter.default.post(name: .journalDidChange, object: nil)
-        case let .signedIn(userId, _, _):
-            guard let uuid = UUID(uuidString: userId) else {
-                log.error("Journal sync received non-UUID Supabase id: \(userId, privacy: .public)")
-                return
-            }
-            ownerUUID = uuid
-            triggerPull(force: true)
-        }
+  var currentOwner: UUID? {
+    authStateProvider.currentUserId.flatMap(UUID.init(uuidString:))
+  }
+
+  func refreshOwner() {
+    let owner = currentOwner
+    guard ownerUUID != owner else { return }
+    ownerUUID = owner
+    resetCache()
+    publishChange()
+    triggerPull()
+  }
+
+  func resetCache() {
+    accountGeneration = UUID()
+    mutationGeneration = UUID()
+    cursor = BackendQuery.initialCollectionSyncFloor
+    pullTask?.cancel()
+    pullTask = nil
+    refreshAfterPull = false
+    entries.removeAll()
+    tombstones.removeAll()
+  }
+
+  func requireOwner(operation: String) throws -> UUID {
+    refreshOwner()
+    guard let ownerUUID else { throw PersistenceAuthError.signedOut(operation: operation) }
+    return ownerUUID
+  }
+
+  func checkAccount(_ owner: UUID, _ generation: UUID) throws {
+    try Task.checkCancellation()
+    guard owner == currentOwner, owner == ownerUUID, generation == accountGeneration else {
+      throw BackendAPIError.unauthenticated(message: "Your RefWatch account changed.")
     }
-}
+  }
 
-// MARK: - Remote Fetching
+  private func confirmedDeletionVersion(_ deleted: DeletedAssessment?, owner: UUID, generation: UUID) async throws -> Date? {
+    guard let deleted else { return nil }
+    if deleted.confirmed { return deleted.updatedAt }
+    let mutation = mutationGeneration
+    let rows = try await api.fetchAssessments(ownerId: owner, updatedAfter: deleted.updatedAt)
+    try checkAccount(owner, generation)
+    guard mutation == mutationGeneration else { throw assessmentConflict() }
+    guard rows.allSatisfy({ $0.ownerId == owner }) else { throw BackendAPIError.invalidResponse }
+    guard let row = rows.first(where: { $0.id == deleted.id }) else { return nil }
+    guard row.matchId == deleted.matchId, row.deletedAt != nil else { throw assessmentConflict() }
+    return row.updatedAt
+  }
 
-private extension BackendJournalRepository {
-    func triggerPull(force: Bool = false) {
-        guard ownerUUID != nil else { return }
-        if !force, pullTask != nil { return }
-        pullTask?.cancel()
-        pullTask = Task { [weak self] in
-            guard let self else { return }
-            do {
-                try await self.pullAllEntries()
-            } catch {
-                self.log.error("Journal pull failed: \(error.localizedDescription, privacy: .public)")
-            }
-            await MainActor.run { self.pullTask = nil }
+  func send(_ entry: JournalEntry, owner: UUID, base: Date?) async throws -> JournalEntry {
+    let generation = accountGeneration
+    try checkAccount(owner, generation)
+    let mutation = mutationGeneration
+    let request = JournalRemoteContract.AssessmentRequest(
+      id: entry.id, matchId: entry.matchId, ownerId: owner, rating: entry.rating,
+      overall: entry.overall, wentWell: entry.wentWell, toImprove: entry.toImprove,
+      createdAt: entry.createdAt, baseUpdatedAt: base.map(Self.versionFormatter.string(from:)))
+    let result: JournalRemoteContract.SyncResult
+    do {
+      result = try await api.syncAssessment(request)
+    } catch BackendAPIError.validation(message: "assessment_conflict", details: _) {
+      triggerPull()
+      throw assessmentConflict()
+    }
+    try checkAccount(owner, generation)
+    var saved = entry
+    saved.updatedAt = result.updatedAt
+    let mayApply = mutation == mutationGeneration
+    mutationGeneration = UUID()
+    if mayApply && shouldApply(saved.updatedAt, id: saved.id) {
+      entries[saved.id] = saved
+      tombstones.removeValue(forKey: saved.id)
+      publishChange()
+    }
+    triggerPull(afterMutation: true)
+    return saved
+  }
+
+  func triggerPull(afterMutation: Bool = false) {
+    guard let owner = ownerUUID else { return }
+    if pullTask != nil {
+      if afterMutation { refreshAfterPull = true }
+      return
+    }
+    let account = accountGeneration
+    let mutation = mutationGeneration
+    pullTask = Task { [weak self] in
+      await self?.pull(owner: owner, account: account, mutation: mutation)
+    }
+  }
+
+  func pull(owner: UUID, account: UUID, mutation: UUID) async {
+    defer {
+      if account == accountGeneration {
+        pullTask = nil
+        if refreshAfterPull {
+          refreshAfterPull = false
+          triggerPull()
         }
+      }
     }
 
-    func pullAllEntries() async throws {
-        guard let ownerUUID else { return }
-        let remoteEntries = try await api.fetchAssessments(ownerId: ownerUUID, updatedAfter: nil)
-        let journalEntries = remoteEntries.map { remote -> JournalEntry in
-            JournalEntry(
-                id: remote.id,
-                matchId: remote.matchId,
-                createdAt: remote.createdAt,
-                updatedAt: remote.updatedAt,
-                ownerId: remote.ownerId.uuidString,
-                rating: remote.rating,
-                overall: remote.overall,
-                wentWell: remote.wentWell,
-                toImprove: remote.toImprove
-            )
-        }
-        applyRemoteSnapshot(journalEntries)
+    do {
+      try checkAccount(owner, account)
+      let remote = try await api.fetchAssessments(
+        ownerId: owner, updatedAfter: BackendQuery.collectionPullCursor(from: cursor))
+      try checkAccount(owner, account)
+      // Discard a snapshot started before a local mutation acknowledgement.
+      guard mutation == mutationGeneration else { return }
+      guard remote.allSatisfy({ $0.ownerId == owner }) else { throw BackendAPIError.invalidResponse }
+      apply(remote)
+    } catch {
+      if account == accountGeneration && !Task.isCancelled {
+        log.error("Journal pull failed: \(error.localizedDescription, privacy: .public)")
+      }
     }
-}
+  }
 
-// MARK: - Cache Management
+  func shouldApply(_ version: Date, id: UUID) -> Bool {
+    BackendQuery.shouldApplyCollectionRow(updatedAt: version,
+      over: entries[id]?.updatedAt ?? tombstones[id]?.updatedAt)
+  }
 
-private extension BackendJournalRepository {
-    func cache(entry: JournalEntry) {
-        var list = entriesByMatch[entry.matchId] ?? []
-        if let idx = list.firstIndex(where: { $0.id == entry.id }) {
-            list[idx] = entry
-        } else {
-            list.append(entry)
-        }
-        list.sort { $0.updatedAt > $1.updatedAt }
-        entriesByMatch[entry.matchId] = list
+  func apply(_ remote: [JournalRemoteContract.RemoteAssessment]) {
+    var changed = false
+    for row in remote where shouldApply(row.updatedAt, id: row.id) {
+      if row.deletedAt != nil {
+        if entries.removeValue(forKey: row.id) != nil { changed = true }
+        tombstones[row.id] = .init(id: row.id, matchId: row.matchId,
+          createdAt: row.createdAt, updatedAt: row.updatedAt, confirmed: true)
+      } else {
+        entries[row.id] = JournalEntry(
+          id: row.id, matchId: row.matchId, createdAt: row.createdAt, updatedAt: row.updatedAt,
+          ownerId: row.ownerId.uuidString, rating: row.rating, overall: row.overall,
+          wentWell: row.wentWell, toImprove: row.toImprove)
+        tombstones.removeValue(forKey: row.id)
+        changed = true
+      }
     }
-
-    func removeEntry(withId id: UUID) {
-        for (matchId, list) in entriesByMatch {
-            let newList = list.filter { $0.id != id }
-            if newList.count != list.count {
-                if newList.isEmpty {
-                    entriesByMatch.removeValue(forKey: matchId)
-                } else {
-                    entriesByMatch[matchId] = newList
-                }
-                break
-            }
-        }
+    if let newest = remote.map(\.updatedAt).max() {
+      cursor = max(cursor ?? newest, newest)
     }
+    if changed { publishChange() }
+  }
 
-    func applyRemoteSnapshot(_ entries: [JournalEntry]) {
-        var grouped: [UUID: [JournalEntry]] = [:]
-        for entry in entries {
-            grouped[entry.matchId, default: []].append(entry)
-        }
-        for (key, value) in grouped {
-            grouped[key] = value.sorted { $0.updatedAt > $1.updatedAt }
-        }
-        entriesByMatch = grouped
-        NotificationCenter.default.post(name: .journalDidChange, object: nil)
-    }
-}
+  func publishChange() {
+    NotificationCenter.default.post(name: .journalDidChange, object: nil)
+  }
 
-// MARK: - Helpers
-
-private extension BackendJournalRepository {
-    func requireOwnerUUID(operation: String) throws -> UUID {
-        guard let userId = authStateProvider.currentUserId,
-              let uuid = UUID(uuidString: userId) else {
-            throw PersistenceAuthError.signedOut(operation: operation)
-        }
-        return uuid
-    }
+  func assessmentConflict() -> BackendAPIError {
+    .validation(message: "This assessment changed on another device. Reopen the assessment before saving again.", details: nil)
+  }
 }

@@ -7,33 +7,28 @@ final class BackendIdentityProvider: AuthenticatedIdentityProviding {
   private let cacheKey: String
   private var cachedIdentity: AuthenticatedIdentity?
 
-  init(
-    client: BackendAPIClient,
-    defaults: UserDefaults = .standard,
-    cacheKey: String = "RefWatch.backendIdentity.v1")
-  {
+  init(client: BackendAPIClient, environment: BackendEnvironment, defaults: UserDefaults = .standard) {
     self.client = client
     self.defaults = defaults
-    self.cacheKey = cacheKey
+    cacheKey = environment.identityCacheKey
     if let data = defaults.data(forKey: cacheKey),
-       let identity = try? JSONDecoder().decode(AuthenticatedIdentity.self, from: data)
+       let identity = try? JSONDecoder().decode(AuthenticatedIdentity.self, from: data),
+       UUID(uuidString: identity.appUserId) != nil
     {
-      self.cachedIdentity = identity
+      cachedIdentity = identity
     }
   }
 
   func authenticatedIdentity(
-    forClerkUserId clerkUserId: String,
+    forWorkOSUserId subject: String,
     forceRefresh: Bool) async throws -> AuthenticatedIdentity
   {
-    let offlineFallback = forceRefresh == false && cachedIdentity?.clerkUserId == clerkUserId
-      ? cachedIdentity
-      : nil
+    let offlineFallback = !forceRefresh && cachedIdentity?.workosUserId == subject ? cachedIdentity : nil
     do {
       let identity: AuthenticatedIdentity = try await client.send(path: "/api/me")
-      guard identity.clerkUserId == clerkUserId else {
-        throw BackendAPIError.unauthenticated(
-          message: "Backend identity does not match the Clerk session.")
+      try Task.checkCancellation()
+      guard identity.workosUserId == subject, UUID(uuidString: identity.appUserId) != nil else {
+        throw BackendAPIError.unauthenticated(message: "Your RefWatch account does not match this session.")
       }
       cachedIdentity = identity
       if let data = try? JSONEncoder().encode(identity) {
@@ -41,18 +36,21 @@ final class BackendIdentityProvider: AuthenticatedIdentityProviding {
       }
       return identity
     } catch let error as BackendAPIError {
-      if case .transport = error, let offlineFallback {
-        return offlineFallback
-      }
-      if case .localAuthenticationUnavailable = error, let offlineFallback {
-        return offlineFallback
+      try Task.checkCancellation()
+      switch error {
+      case .transport, .localAuthenticationUnavailable:
+        if let offlineFallback { return offlineFallback }
+      case .unauthenticated, .forbidden, .accountDenied:
+        invalidateCachedIdentity(forWorkOSUserId: subject)
+      default:
+        break
       }
       throw error
     }
   }
 
-  func invalidateCachedIdentity(forClerkUserId clerkUserId: String) async {
-    guard cachedIdentity?.clerkUserId == clerkUserId else { return }
+  func invalidateCachedIdentity(forWorkOSUserId subject: String) {
+    guard cachedIdentity?.workosUserId == subject else { return }
     cachedIdentity = nil
     defaults.removeObject(forKey: cacheKey)
   }

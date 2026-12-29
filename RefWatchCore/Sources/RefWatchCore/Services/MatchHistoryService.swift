@@ -31,8 +31,6 @@ extension MatchHistoryStoring {
 @MainActor
 public final class MatchHistoryService: MatchHistoryStoring {
   private let fileURL: URL
-  private var cache: [CompletedMatch] = []
-  private let queue = DispatchQueue(label: "MatchHistoryService", attributes: .concurrent)
 
   // Inject base directory for tests; defaults to Documents directory in app container
   public init(baseDirectory: URL? = nil) {
@@ -52,46 +50,28 @@ public final class MatchHistoryService: MatchHistoryStoring {
         #endif
       }
     }
-    // Best-effort initial load; ignore errors and start empty
-    if let loaded = try? loadFromDisk() {
-      self.cache = loaded
-    } else {
-      self.cache = []
-    }
   }
 
   // MARK: - Public API
 
   public func loadAll() throws -> [CompletedMatch] {
-    try self.queue.sync {
-      // Ensure cache is synced with disk (best-effort)
-      if let latest = try? loadFromDisk() { self.cache = latest }
-      return self.cache.sorted(by: { $0.completedAt > $1.completedAt })
-    }
+    try self.loadFromDisk().sorted { $0.completedAt > $1.completedAt }
   }
 
   public func save(_ match: CompletedMatch) throws {
-    try self.queue.sync(flags: .barrier) {
-      // Refresh cache from disk then append and write atomically
-      if let latest = try? loadFromDisk() { self.cache = latest }
-      self.cache.append(match)
-      try self.saveToDisk(self.cache)
-    }
+    var matches = try self.loadFromDisk()
+    guard !matches.contains(where: { $0.id == match.id }) else { return }
+    matches.append(match)
+    try self.saveToDisk(matches)
   }
 
   public func delete(id: UUID) throws {
-    try self.queue.sync(flags: .barrier) {
-      if let latest = try? loadFromDisk() { self.cache = latest }
-      self.cache.removeAll { $0.id == id }
-      try self.saveToDisk(self.cache)
-    }
+    let remaining = try self.loadFromDisk().filter { $0.id != id }
+    try self.saveToDisk(remaining)
   }
 
   public func wipeAll() throws {
-    try self.queue.sync(flags: .barrier) {
-      self.cache = []
-      try self.saveToDisk(self.cache)
-    }
+    try self.saveToDisk([])
   }
 
   // MARK: - Disk Helpers

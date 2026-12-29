@@ -151,7 +151,7 @@ struct MatchSetupView: View {
         switch MatchParticipantSelectionResolver.resolve(
             match: match,
             team: team == .home ? .home : .away,
-            libraryTeams: self.viewModel.matchViewModel.libraryTeams,
+            libraryTeams: self.viewModel.matchViewModel.participantLibraryTeams,
             events: self.viewModel.matchViewModel.matchEvents)
         {
         case let .frozenSheet(lineup):

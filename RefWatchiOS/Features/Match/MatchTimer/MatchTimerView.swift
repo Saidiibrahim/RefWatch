@@ -14,11 +14,50 @@ struct MatchTimerView: View {
   @State private var showEndHalfTimeConfirm = false
   @State private var errorAlert = ErrorAlertState()
   @State private var activeSheet: ActiveSheet?
-  @State private var kickoffDefaultSecond: TeamSide?
-  @State private var kickoffDefaultET2: TeamSide?
+  @State private var transitionAfterActionsDismiss = false
   @State private var chainToPenaltyShootout = false
   @Environment(\.dismiss) private var dismiss
   @Environment(\.theme) private var theme
+
+  private var presentedSheet: Binding<ActiveSheet?> {
+    Binding(
+      get: { matchViewModel.isFinalSavePending ? .fullTime : activeSheet },
+      set: { if !matchViewModel.isFinalSavePending { activeSheet = $0 } })
+  }
+
+  private var pendingKickoff: ActiveSheet? {
+    if matchViewModel.waitingForSecondHalfStart {
+      return .kickoffSecond(matchViewModel.getSecondHalfKickingTeam())
+    }
+    if matchViewModel.waitingForET1Start { return .kickoffET1 }
+    if matchViewModel.waitingForET2Start {
+      return .kickoffET2(matchViewModel.getETSecondHalfKickingTeam())
+    }
+    if matchViewModel.waitingForPenaltiesStart { return .penFirst }
+    return nil
+  }
+
+  private func presentMatchTransition() {
+    guard !matchViewModel.matchCompleted, !matchViewModel.isFinalSavePending,
+          !transitionAfterActionsDismiss,
+          let transition = matchViewModel.isFullTime ? ActiveSheet.fullTime : pendingKickoff else { return }
+    if case .actions? = activeSheet {
+      transitionAfterActionsDismiss = true
+      activeSheet = nil
+    } else {
+      if case .penFirst = transition { chainToPenaltyShootout = true }
+      activeSheet = transition
+    }
+  }
+
+  private func endPeriodFromActions() {
+    matchViewModel.endCurrentPeriod()
+    if matchViewModel.isFullTime || pendingKickoff != nil {
+      presentMatchTransition()
+    } else {
+      activeSheet = nil
+    }
+  }
 
   private var periodLabel: String {
     if self.matchViewModel.isHalfTime, !self.matchViewModel.waitingForHalfTimeStart {
@@ -74,12 +113,13 @@ struct MatchTimerView: View {
       }
       .contentShape(Rectangle())
       .onLongPressGesture(minimumDuration: 0.6) {
+        guard !self.matchViewModel.isFinalSavePending else { return }
         if self.matchViewModel.isMatchInProgress || self.matchViewModel.isHalfTime {
           self.activeSheet = .actions
         }
       }
       .onTapGesture(count: 2) {
-        guard self.matchViewModel.isMatchInProgress else { return }
+        guard self.matchViewModel.isMatchInProgress, !self.matchViewModel.isFinalSavePending else { return }
         if self.matchViewModel.isPaused {
           self.matchViewModel.resumeMatch()
         } else {
@@ -88,7 +128,10 @@ struct MatchTimerView: View {
       }
 
       // Controls / Half-time
-      if self.matchViewModel.isHalfTime {
+      if self.matchViewModel.isFinalSavePending {
+        Text("save_failed_retry_message")
+          .foregroundStyle(.secondary)
+      } else if self.matchViewModel.isHalfTime {
         halfTimeSection
       } else {
         self.controlButtons
@@ -99,37 +142,25 @@ struct MatchTimerView: View {
       EventsLogView(matchViewModel: self.matchViewModel, theme: self.theme)
     }
     .navigationTitle("Match Timer")
+    .navigationBarBackButtonHidden(self.matchViewModel.isFinalSavePending)
     .toolbar {
       ToolbarItem(placement: .topBarTrailing) {
-        Button { self.activeSheet = .actions } label: {
-          Label("Actions", systemImage: "ellipsis.circle")
+        if !self.matchViewModel.isFinalSavePending, !self.matchViewModel.waitingForHalfTimeStart {
+          Button { self.activeSheet = .actions } label: {
+            Label("Actions", systemImage: "ellipsis.circle")
+          }
         }
       }
     }
-    .onChange(of: self.matchViewModel.isFullTime) { _, isFT in
-      if isFT { self.activeSheet = .fullTime }
+    .onChange(of: self.matchViewModel.isFullTime, initial: true) { _, isFT in
+      if isFT { self.presentMatchTransition() }
     }
     .onChange(of: self.matchViewModel.matchCompleted) { _, completed in
       // After finalize, pop back to Matches hub (if we are still on timer)
       if completed { self.dismiss() }
     }
-    .onChange(of: self.matchViewModel.waitingForSecondHalfStart) { _, waiting in
-      if waiting {
-        self.kickoffDefaultSecond = self.matchViewModel.getSecondHalfKickingTeam()
-        self.activeSheet = .kickoffSecond(self.kickoffDefaultSecond)
-      }
-    }
-    .onChange(of: self.matchViewModel.waitingForET1Start) { _, waiting in
-      if waiting { self.activeSheet = .kickoffET1 }
-    }
-    .onChange(of: self.matchViewModel.waitingForET2Start) { _, waiting in
-      if waiting {
-        self.kickoffDefaultET2 = self.matchViewModel.getETSecondHalfKickingTeam()
-        self.activeSheet = .kickoffET2(self.kickoffDefaultET2)
-      }
-    }
-    .onChange(of: self.matchViewModel.waitingForPenaltiesStart) { _, waiting in
-      if waiting { self.chainToPenaltyShootout = true; self.activeSheet = .penFirst }
+    .onChange(of: self.pendingKickoff?.id, initial: true) { _, kickoffID in
+      if kickoffID != nil { self.presentMatchTransition() }
     }
     .alert("Save Failed", isPresented: self.$errorAlert.isPresented) {
       Button("OK", role: .cancel) {}
@@ -137,8 +168,14 @@ struct MatchTimerView: View {
       Text(self.errorAlert.message)
     }
     .sheet(
-      item: self.$activeSheet,
+      item: self.presentedSheet,
       onDismiss: {
+        guard !self.matchViewModel.isFinalSavePending else { return }
+        if self.transitionAfterActionsDismiss {
+          self.transitionAfterActionsDismiss = false
+          self.presentMatchTransition()
+          return
+        }
         if self.chainToPenaltyShootout {
           self.chainToPenaltyShootout = false
           if self.matchViewModel.penaltyShootoutActive { self.activeSheet = .penShootout }
@@ -152,8 +189,9 @@ struct MatchTimerView: View {
             onRecordGoal: { self.activeSheet = .goal },
             onRecordCard: { self.activeSheet = .card },
             onRecordSubstitution: { self.activeSheet = .substitution },
-            onStartNextPeriod: { self.matchViewModel.startNextPeriod() },
-            onEndPeriod: { self.matchViewModel.endCurrentPeriod() },
+            pendingKickoffTitle: self.pendingKickoff?.kickoffTitle,
+            onOpenPendingKickoff: self.presentMatchTransition,
+            onEndPeriod: self.endPeriodFromActions,
             onFinishMatch: { self.activeSheet = .fullTime })
         case .goal:
           GoalEventFlowView(matchViewModel: self.matchViewModel, onSaved: { self.activeSheet = nil })
@@ -180,24 +218,25 @@ struct MatchTimerView: View {
   @ViewBuilder
   private var controlButtons: some View {
     HStack(spacing: self.theme.spacing.m) {
-      if !self.matchViewModel.isMatchInProgress {
+      if self.matchViewModel.pendingPeriodBoundaryDecision != nil {
+        Button("End Current Period") { self.matchViewModel.endCurrentPeriod() }
+      } else if self.matchViewModel.waitingForHalfTimeStart {
+        Button("Start Half‑time") { self.matchViewModel.startHalfTimeManually() }
+      } else if let title = self.pendingKickoff?.kickoffTitle {
+        Button(title, action: self.presentMatchTransition)
+      } else if self.matchViewModel.canStartMatch {
         Button("Start") { self.matchViewModel.startMatch() }
-      } else if self.matchViewModel.isPaused {
-        Button("Resume") { self.matchViewModel.resumeMatch() }
-      } else {
-        Button("Pause") { self.matchViewModel.pauseMatch() }
+      } else if self.matchViewModel.isMatchInProgress {
+        if self.matchViewModel.isPaused {
+          Button("Resume") { self.matchViewModel.resumeMatch() }
+        } else {
+          Button("Pause") { self.matchViewModel.pauseMatch() }
+        }
       }
     }
     .buttonStyle(.borderedProminent)
     .tint(self.theme.colors.accentSecondary)
     .padding(.horizontal)
-
-    if self.matchViewModel.waitingForHalfTimeStart {
-      Button("Start Half‑time") { self.matchViewModel.startHalfTimeManually() }
-        .buttonStyle(.bordered)
-        .tint(self.theme.colors.accentSecondary)
-        .padding(.horizontal)
-    }
   }
 
   // Team column helper removed; using ScoreStripView instead.
@@ -221,6 +260,16 @@ extension MatchTimerView {
     case kickoffET2(TeamSide?)
     case penFirst
     case penShootout
+
+    var kickoffTitle: String? {
+      switch self {
+      case .kickoffSecond: "Second Half Kickoff"
+      case .kickoffET1: "First Extra Time Kickoff"
+      case .kickoffET2: "Second Extra Time Kickoff"
+      case .penFirst: "Choose First Penalty Kicker"
+      default: nil
+      }
+    }
 
     var id: String {
       switch self {

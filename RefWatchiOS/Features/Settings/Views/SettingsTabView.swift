@@ -21,15 +21,16 @@ struct SettingsTabView: View {
   var venueStore: VenueLibraryStoring?
   var connectivityController: ConnectivitySyncController?
 
-  @ObservedObject private var auth: ClerkAuthController
+  @ObservedObject private var auth: WorkOSAuthController
   @EnvironmentObject private var syncDiagnostics: SyncDiagnosticsCenter
-  @EnvironmentObject private var authCoordinator: AuthenticationCoordinator
 
   @State private var defaultPeriod: Int = 45
   @State private var extraTime: Bool = false
   @State private var penaltyRounds: Int = 5
   @State private var connectivityStatusValue: String = "Unavailable"
   @State private var showWipeConfirm: Bool = false
+  @State private var showDeletionConfirm = false
+  private let requestAccountDeletion: (() async throws -> Void)?
   @State private var showAdvancedSyncDetails: Bool = false
   @StateObject private var authViewModel: SettingsAuthViewModel
 
@@ -41,7 +42,8 @@ struct SettingsTabView: View {
     competitionStore: CompetitionLibraryStoring? = nil,
     venueStore: VenueLibraryStoring? = nil,
     connectivityController: ConnectivitySyncController? = nil,
-    authController: ClerkAuthController)
+    authController: WorkOSAuthController,
+    requestAccountDeletion: (() async throws -> Void)? = nil)
   {
     self.historyStore = historyStore
     self.matchSyncController = matchSyncController
@@ -51,6 +53,7 @@ struct SettingsTabView: View {
     self.venueStore = venueStore
     self.connectivityController = connectivityController
     self._auth = ObservedObject(initialValue: authController)
+    self.requestAccountDeletion = requestAccountDeletion
     self._authViewModel = StateObject(wrappedValue: SettingsAuthViewModel(auth: authController))
   }
 
@@ -103,8 +106,12 @@ extension SettingsTabView {
   }
 
   private var wipeConfirmMessageText: String {
-    "This will permanently remove match history and scheduled matches " +
+    let message = "This will permanently remove match history and scheduled matches " +
       "stored locally on this iPhone. This action cannot be undone."
+    if self.historyStore is MatchRecoveryReading {
+      return message + " Copies saved for recovery are kept."
+    }
+    return message
   }
 
   private var alertBinding: Binding<Bool> {
@@ -124,39 +131,46 @@ extension SettingsTabView {
   @ViewBuilder
   private var signedInAccountContent: some View {
     if case let .signedIn(_, _, displayName) = auth.state {
-      VStack(alignment: .leading, spacing: 8) {
-        HStack {
-          Image(systemName: "person.circle.fill")
-            .font(.system(size: 36))
-            .foregroundStyle(.tint)
-          VStack(alignment: .leading) {
-            Text(displayName ?? "Signed in")
-              .font(.headline)
-            Text("You're connected with your RefWatch account.")
-              .font(.subheadline)
-              .foregroundStyle(.secondary)
-          }
-          Spacer()
+      HStack {
+        Image(systemName: "person.circle.fill")
+          .font(.system(size: 36))
+          .foregroundStyle(.tint)
+        VStack(alignment: .leading) {
+          Text(displayName ?? "Signed in")
+            .font(.headline)
+          Text("You’re connected with your RefWatch account.")
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
         }
-        Button(role: .destructive, action: self.signOut) {
-          if self.authViewModel.isPerformingAction {
-            ProgressView()
+        Spacer()
+      }
+      Button(role: .destructive, action: signOut) {
+        if authViewModel.action == .signOut {
+          ProgressView()
+        } else {
+          Label("Sign Out", systemImage: "rectangle.portrait.and.arrow.right")
+        }
+      }
+      .disabled(authViewModel.action != nil)
+
+      if let requestAccountDeletion {
+        Button(role: .destructive) { showDeletionConfirm = true } label: {
+          if authViewModel.action == .requestDeletion {
+            ProgressView("Requesting deletion…")
           } else {
-            Label("Sign Out", systemImage: "rectangle.portrait.and.arrow.right")
+            Label("Delete Account", systemImage: "person.crop.circle.badge.minus")
           }
         }
-        .disabled(self.authViewModel.isPerformingAction)
+        .disabled(authViewModel.action != nil)
+        .alert("Delete Your Account?", isPresented: $showDeletionConfirm) {
+          Button("Request Account Deletion", role: .destructive) {
+            Task { await authViewModel.requestDeletion(requestAccountDeletion) }
+          }
+          Button("Cancel", role: .cancel) {}
+        } message: {
+          Text("Deleting your account removes your profile, cloud match history, schedules, teams, and other synced data. You’ll be signed out after submitting the request. Deletion is expected within 7 days.")
+        }
       }
-    } else {
-      // Fallback for unexpected states; redirect into the auth flow instead of
-      // showing a secondary CTA surface here.
-      HStack(spacing: 8) {
-        ProgressView()
-        Text("Reopening sign-in…")
-          .font(.subheadline)
-          .foregroundStyle(.secondary)
-      }
-      .onAppear { self.authCoordinator.showSignIn() }
     }
   }
 
@@ -441,9 +455,8 @@ private final class PreviewMatchHistoryStore: MatchHistoryStoring {
 }
 
 #Preview("Settings") {
-  let authController = ClerkAuthController.previewSignedIn()
+  let authController = WorkOSAuthController.previewSignedIn()
   let diagnostics = SyncDiagnosticsCenter()
-  let coordinator = AuthenticationCoordinator(authController: authController)
 
   return SettingsTabView(
     historyStore: PreviewMatchHistoryStore(),
@@ -454,6 +467,6 @@ private final class PreviewMatchHistoryStore: MatchHistoryStoring {
     connectivityController: nil,
     authController: authController)
     .environmentObject(diagnostics)
-    .environmentObject(coordinator)
+    .environmentObject(authController)
 }
 #endif

@@ -2,16 +2,14 @@
 //  MatchRemoteContract.swift
 //  RefWatchiOS
 //
-//  Handles uploading completed match bundles (match + periods + events) to
-//  Supabase and fetching recent bundles for reconciliation.
+//  Defines the backend contract for completed match uploads and collection pulls.
 //
 
 import Foundation
 import RefWatchCore
-internal import os
 
 protocol MatchRemoteServing {
-  func ingestMatchBundle(_ request: MatchRemoteContract.MatchBundleRequest) async throws
+  func ingestMatchBundle(_ upload: MatchRemoteContract.PendingUpload) async throws
     -> MatchRemoteContract.SyncResult
   func fetchMatchBundles(ownerId: UUID, updatedAfter: Date?) async throws
     -> [MatchRemoteContract.RemoteMatchBundle]
@@ -19,8 +17,14 @@ protocol MatchRemoteServing {
 }
 
 struct MatchRemoteContract {
-  struct MatchBundleRequest: Encodable, Equatable {
-    struct MatchPayload: Encodable, Equatable {
+  struct PendingUpload: Codable, Equatable {
+    let id: UUID
+    let request: MatchBundleRequest
+    let snapshotDigest: Data
+  }
+
+  struct MatchBundleRequest: Codable, Equatable {
+    struct MatchPayload: Codable, Equatable {
       let id: UUID
       let ownerId: UUID
       let status: String
@@ -78,7 +82,7 @@ struct MatchRemoteContract {
       }
     }
 
-    struct PeriodPayload: Encodable, Equatable {
+    struct PeriodPayload: Codable, Equatable {
       let id: UUID
       let matchId: UUID
       let index: Int
@@ -96,7 +100,7 @@ struct MatchRemoteContract {
       }
     }
 
-    struct EventPayload: Encodable, Equatable {
+    struct EventPayload: Codable, Equatable {
       let id: UUID
       let matchId: UUID
       let occurredAt: Date
@@ -156,7 +160,7 @@ struct MatchRemoteContract {
       }
     }
 
-    struct MetricsPayload: Encodable, Equatable {
+    struct MetricsPayload: Codable, Equatable {
       let matchId: UUID
       let ownerId: UUID
       let regulationMinutes: Int?
@@ -202,6 +206,22 @@ struct MatchRemoteContract {
     let periods: [PeriodPayload]
     let events: [EventPayload]
     let metrics: MetricsPayload?
+    let baseUpdatedAt: String?
+
+    enum CodingKeys: String, CodingKey {
+      case match, periods, events, metrics
+      case baseUpdatedAt = "base_updated_at"
+    }
+
+    func encode(to encoder: Encoder) throws {
+      var container = encoder.container(keyedBy: CodingKeys.self)
+      try container.encode(match, forKey: .match)
+      try container.encode(periods, forKey: .periods)
+      try container.encode(events, forKey: .events)
+      try container.encodeIfPresent(metrics, forKey: .metrics)
+      // A null base explicitly requests creation. A version requests an edit.
+      try container.encode(baseUpdatedAt, forKey: .baseUpdatedAt)
+    }
   }
 
   struct SyncResult: Decodable, Equatable {
@@ -225,6 +245,7 @@ struct MatchRemoteContract {
     let id: UUID
     let ownerId: UUID
     let status: String
+    var scheduledMatchId: UUID? = nil
     let startedAt: Date?
     let completedAt: Date
     let durationSeconds: Int?

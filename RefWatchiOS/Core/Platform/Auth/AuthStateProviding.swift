@@ -22,4 +22,11 @@ extension AuthStateProviding {
 @MainActor
 protocol SessionTokenProviding {
   func sessionToken() async throws -> String
+  func handleAccountDenial(_ reason: BackendAccountDenial)
+  func assertCurrentSession() throws
+}
+
+extension SessionTokenProviding {
+  func handleAccountDenial(_ reason: BackendAccountDenial) {}
+  func assertCurrentSession() throws {}
 }

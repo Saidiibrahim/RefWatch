@@ -88,6 +88,7 @@ final class RefWorkoutCoreTests: XCTestCase {
     XCTAssertTrue(status.deniedOptionalMetrics.isEmpty)
   }
 
+  @MainActor
   func testWorkoutLiveMetricsStreamFromStub() async throws {
     let tracker = WorkoutSessionTrackerStub()
     let stream = tracker.liveMetricsStream()

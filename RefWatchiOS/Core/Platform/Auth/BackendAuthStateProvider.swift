@@ -2,7 +2,7 @@ import Combine
 import Foundation
 import RefWatchCore
 
-/// Resolves the Clerk subject to the app's internal user ID before exposing auth to repositories.
+/// Resolves the WorkOS subject to the app's internal user ID before exposing auth to repositories.
 @MainActor
 final class BackendAuthStateProvider: ObservableObject, @preconcurrency AuthStateProviding {
   enum ResolutionState: Equatable {
@@ -11,31 +11,32 @@ final class BackendAuthStateProvider: ObservableObject, @preconcurrency AuthStat
     case ready
     case signedOut
     case failed(message: String)
+    case denied(BackendAccountDenial)
   }
 
   @Published private(set) var state: AuthState = .signedOut
   @Published private(set) var identity: AuthenticatedIdentity?
   @Published private(set) var resolutionState: ResolutionState = .idle
 
-  private let clerkStateProvider: any AuthStateProviding
+  private let workOSStateProvider: any AuthStateProviding
   private let identityProvider: any AuthenticatedIdentityProviding
-  private var clerkStateSubscription: AnyCancellable?
+  private var workOSStateSubscription: AnyCancellable?
   private var identityTask: Task<Void, Never>?
   private var resolutionGeneration = UUID()
-  private var lastClerkUserId: String?
-  private var lastPublishedClerkUserId: String?
+  private var lastWorkOSUserId: String?
+  private var lastPublishedWorkOSUserId: String?
 
   init(
-    clerkStateProvider: any AuthStateProviding,
+    workOSStateProvider: any AuthStateProviding,
     identityProvider: any AuthenticatedIdentityProviding)
   {
-    self.clerkStateProvider = clerkStateProvider
+    self.workOSStateProvider = workOSStateProvider
     self.identityProvider = identityProvider
-    clerkStateSubscription = Publishers.CombineLatest(
-      clerkStateProvider.statePublisher,
-      clerkStateProvider.authStateResolvedPublisher)
-      .sink { [weak self] clerkState, isResolved in
-        self?.handle(clerkState: clerkState, isResolved: isResolved, forceRefresh: false)
+    workOSStateSubscription = Publishers.CombineLatest(
+      workOSStateProvider.statePublisher,
+      workOSStateProvider.authStateResolvedPublisher)
+      .sink { [weak self] workOSState, isResolved in
+        self?.handle(workOSState: workOSState, isResolved: isResolved, forceRefresh: false)
       }
   }
 
@@ -67,7 +68,7 @@ final class BackendAuthStateProvider: ObservableObject, @preconcurrency AuthStat
           return nil
         case .signedOut:
           return .signedOut
-        case .idle, .loading, .failed:
+        case .idle, .loading, .failed, .denied:
           return nil
         }
       }
@@ -77,47 +78,56 @@ final class BackendAuthStateProvider: ObservableObject, @preconcurrency AuthStat
 
   func retryIdentityResolution() {
     handle(
-      clerkState: clerkStateProvider.state,
-      isResolved: clerkStateProvider.isAuthStateResolved,
+      workOSState: workOSStateProvider.state,
+      isResolved: workOSStateProvider.isAuthStateResolved,
       forceRefresh: true)
   }
 
-  private func handle(clerkState: AuthState, isResolved: Bool, forceRefresh: Bool) {
+  func denyAccess(to deniedIdentity: AuthenticatedIdentity, reason: BackendAccountDenial) {
+    guard identity == deniedIdentity,
+          workOSStateProvider.currentUserId == deniedIdentity.workosUserId
+    else { return }
+    identityTask?.cancel()
+    resolutionGeneration = UUID()
+    identityProvider.invalidateCachedIdentity(forWorkOSUserId: deniedIdentity.workosUserId)
+    identity = nil
+    state = .signedOut
+    resolutionState = .denied(reason)
+  }
+
+  private func handle(workOSState: AuthState, isResolved: Bool, forceRefresh: Bool) {
     identityTask?.cancel()
     resolutionGeneration = UUID()
     let generation = resolutionGeneration
 
-    guard case let .signedIn(clerkUserId, _, _) = clerkState else {
-      let clerkUserIdToInvalidate = identity?.clerkUserId ?? lastClerkUserId
+    guard isResolved else { return }
+    guard case let .signedIn(workosUserId, _, _) = workOSState else {
+      let workosUserIdToInvalidate = identity?.workosUserId ?? lastWorkOSUserId
       identity = nil
-      lastPublishedClerkUserId = nil
+      lastPublishedWorkOSUserId = nil
       state = .signedOut
-      resolutionState = isResolved ? .signedOut : .idle
-      guard isResolved else { return }
-      guard let clerkUserIdToInvalidate else { return }
-      Task { [identityProvider] in
-        await identityProvider.invalidateCachedIdentity(forClerkUserId: clerkUserIdToInvalidate)
+      resolutionState = .signedOut
+      if let workosUserIdToInvalidate {
+        identityProvider.invalidateCachedIdentity(forWorkOSUserId: workosUserIdToInvalidate)
       }
+      lastWorkOSUserId = nil
       return
     }
 
-    if let previousClerkUserId = lastPublishedClerkUserId,
-       previousClerkUserId != clerkUserId
+    if let previousWorkOSUserId = lastPublishedWorkOSUserId,
+       previousWorkOSUserId != workosUserId
     {
-      // Repositories keep unscoped local caches. Emit a real sign-out boundary before
-      // resolving the next account so every subscriber wipes the previous owner's data.
+      // End the previous account session before mounting the next account's stores.
       identity = nil
-      lastPublishedClerkUserId = nil
+      lastPublishedWorkOSUserId = nil
       state = .signedOut
       resolutionState = .signedOut
-      Task { [identityProvider] in
-        await identityProvider.invalidateCachedIdentity(forClerkUserId: previousClerkUserId)
-      }
+      identityProvider.invalidateCachedIdentity(forWorkOSUserId: previousWorkOSUserId)
     }
 
-    lastClerkUserId = clerkUserId
+    lastWorkOSUserId = workosUserId
 
-    if forceRefresh == false, let identity, identity.clerkUserId == clerkUserId {
+    if forceRefresh == false, let identity, identity.workosUserId == workosUserId {
       publish(identity)
       return
     }
@@ -128,15 +138,15 @@ final class BackendAuthStateProvider: ObservableObject, @preconcurrency AuthStat
     identityTask = Task { [weak self, identityProvider] in
       do {
         let resolved = try await identityProvider.authenticatedIdentity(
-          forClerkUserId: clerkUserId,
+          forWorkOSUserId: workosUserId,
           forceRefresh: forceRefresh)
         guard Task.isCancelled == false,
               let self,
               self.resolutionGeneration == generation,
-              self.clerkStateProvider.currentUserId == clerkUserId
+              self.workOSStateProvider.currentUserId == workosUserId
         else { return }
-        guard resolved.clerkUserId == clerkUserId else {
-          throw BackendAPIError.unauthenticated(message: "Backend identity does not match the Clerk session.")
+        guard resolved.workosUserId == workosUserId, UUID(uuidString: resolved.appUserId) != nil else {
+          throw BackendAPIError.unauthenticated(message: "Backend identity does not match the WorkOS session.")
         }
         self.identity = resolved
         self.publish(resolved)
@@ -146,13 +156,18 @@ final class BackendAuthStateProvider: ObservableObject, @preconcurrency AuthStat
         guard let self, self.resolutionGeneration == generation else { return }
         self.identity = nil
         self.state = .signedOut
-        self.resolutionState = .failed(message: error.localizedDescription)
+        if case let BackendAPIError.accountDenied(reason) = error {
+          self.resolutionState = .denied(reason)
+        } else {
+          self.resolutionState = .failed(
+            message: "We couldn’t verify your RefWatch account. Check your connection and try again.")
+        }
       }
     }
   }
 
   private func publish(_ identity: AuthenticatedIdentity) {
-    lastPublishedClerkUserId = identity.clerkUserId
+    lastPublishedWorkOSUserId = identity.workosUserId
     state = .signedIn(
       userId: identity.appUserId,
       email: identity.email,

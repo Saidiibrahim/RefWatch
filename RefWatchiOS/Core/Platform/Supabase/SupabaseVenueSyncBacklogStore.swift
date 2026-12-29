@@ -26,11 +26,12 @@ protocol VenueLibrarySyncBacklogStoring: AnyObject {
 /// UserDefaults-backed implementation of venue sync backlog storage
 final class BackendVenueSyncBacklogStore: VenueLibrarySyncBacklogStoring {
     private let defaults: UserDefaults
-    private let key = "com.refzone.supabase.venuelibrary.pendingdeletes"
+    private let key: String
     private let queue = DispatchQueue(label: "com.refzone.supabase.venuelibrary.backlog")
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, scope: String? = nil) {
         self.defaults = defaults
+        key = scope.map { "RefWatch.accounts.\($0).venueBacklog" } ?? "com.refzone.supabase.venuelibrary.pendingdeletes"
     }
 
     func loadPendingDeletionIDs() -> Set<UUID> {

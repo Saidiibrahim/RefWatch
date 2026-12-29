@@ -17,11 +17,12 @@ protocol TeamLibrarySyncBacklogStoring: AnyObject {
 
 final class BackendTeamSyncBacklogStore: TeamLibrarySyncBacklogStoring {
   private let defaults: UserDefaults
-  private let key = "com.refzone.supabase.teamlibrary.pendingdeletes"
+  private let key: String
   private let queue = DispatchQueue(label: "com.refzone.supabase.teamlibrary.backlog")
 
-  init(defaults: UserDefaults = .standard) {
+  init(defaults: UserDefaults = .standard, scope: String? = nil) {
     self.defaults = defaults
+    key = scope.map { "RefWatch.accounts.\($0).teamBacklog" } ?? "com.refzone.supabase.teamlibrary.pendingdeletes"
   }
 
   func loadPendingDeletionIDs() -> Set<UUID> {

@@ -1,59 +1,61 @@
 import RefWatchCore
+import SwiftUI
 import XCTest
 @testable import RefWatch_Watch_App
 
 @MainActor
 final class TimerFaceFactoryTests: XCTestCase {
-  override func setUpWithError() throws {
-    throw XCTSkip(
-      "TODO: watch simulator host fails to launch for TimerFaceFactoryTests; " +
-        "investigate paired device requirements / launch error " +
-        "'Simulator device failed to launch com.IbrahimSaidi.RefWatch.watchkitapp'.")
+  func testTimerActions_whenUsingFaceModel_updateTheSameMatch() async {
+    let match = MatchViewModel(haptics: NoopHaptics())
+    match.createMatch()
+    match.startMatch()
+    defer { match.resetMatch() }
+    let face: any TimerFaceModel = match
+
+    face.pauseMatch()
+    XCTAssertTrue(match.isPaused)
+    face.resumeMatch()
+    XCTAssertFalse(match.isPaused)
+    face.beginStoppage()
+    XCTAssertTrue(match.isInStoppage)
+    face.endStoppage()
+    XCTAssertFalse(match.isInStoppage)
+
+    // Let any snapshots queued by pause or resume arrive.
+    await withCheckedContinuation { continuation in
+      DispatchQueue.main.async { continuation.resume() }
+    }
+    XCTAssertFalse(match.isPaused)
+    XCTAssertFalse(match.isInStoppage)
   }
 
-  func testMatchViewModel_conformsToTimerFaceModel() {
-    // Given
-    let vm = MatchViewModel(haptics: WatchHaptics())
+  func testBuild_whenSwitchingFaces_keepsThePausedMatchAndItsPeriod() {
+    let match = MatchViewModel(haptics: NoopHaptics())
+    match.createMatch()
+    match.startMatch()
+    match.pauseMatch()
+    defer { match.resetMatch() }
+    let id = match.currentMatch?.id
+    let period = match.currentPeriod
+    XCTAssertNotNil(id)
 
-    // Then
-    XCTAssertTrue((vm as Any) is TimerFaceModel)
+    for style in TimerFaceStyle.allCases {
+      _ = TimerFaceFactory.view(for: style, model: match).environment(\.haptics, NoopHaptics())
+      XCTAssertTrue(match.isPaused, style.rawValue)
+      XCTAssertEqual(match.currentMatch?.id, id, style.rawValue)
+      XCTAssertEqual(match.currentPeriod, period, style.rawValue)
+    }
   }
 
-  func testFactory_returnsView_forStandardFace() {
-    // Given
-    let vm = MatchViewModel(haptics: WatchHaptics())
-
-    // When
-    let view = TimerFaceFactory.view(for: .standard, model: vm)
-
-    // Then - compile/runtime sanity check by wrapping into Any
-    _ = { () -> Any in view }()
-    XCTAssertTrue(true)
+  func testLayout_whenShowingScoreboard_alsoShowsThePeriod() {
+    for style in [TimerFaceStyle.standard, .proStoppage] {
+      XCTAssertTrue(style.showsScoreboard)
+      XCTAssertTrue(style.showsPeriodIndicator)
+    }
   }
 
-  func testFactory_returnsView_forProStoppageFace() {
-    // Given
-    let vm = MatchViewModel(haptics: WatchHaptics())
-
-    // When
-    let view = TimerFaceFactory.view(for: .proStoppage, model: vm)
-
-    // Then - compile/runtime sanity check by wrapping into Any
-    _ = { () -> Any in view }()
-    XCTAssertTrue(true)
-  }
-
-  func testFace_allowsHapticsEnvironmentInjection() {
-    // Given
-    let vm = MatchViewModel(haptics: WatchHaptics())
-
-    // When
-    let view = TimerFaceFactory
-      .view(for: .standard, model: vm)
-      .environment(\.haptics, NoopHaptics())
-
-    // Then - compile/runtime sanity check by wrapping into Any
-    _ = { () -> Any in view }()
-    XCTAssertTrue(true)
+  func testLayout_whenGlancing_keepsOnlyTheTimer() {
+    XCTAssertFalse(TimerFaceStyle.glance.showsScoreboard)
+    XCTAssertFalse(TimerFaceStyle.glance.showsPeriodIndicator)
   }
 }

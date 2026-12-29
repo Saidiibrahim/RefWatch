@@ -43,6 +43,149 @@ final class TimerManagerTests: XCTestCase {
     }
 
     @MainActor
+    func testRunningStoppage_preservesClockSubscriberAndKeepsPeriodAndMatchTimeAdvancing() async {
+        var now = Date(timeIntervalSince1970: 1_000)
+        let timer = TimerManager(now: { now })
+        defer { timer.stopAll() }
+        var ticks: [TimerManager.Snapshot] = []
+        var transitions: [TimerManager.Snapshot] = []
+        timer.startPeriod(
+            match: Match(duration: 120, numberOfPeriods: 2),
+            currentPeriod: 2,
+            onTick: { ticks.append($0) },
+            onPeriodEnd: { XCTFail("Period has not expired") })
+
+        now.addTimeInterval(3)
+        timer.beginStoppageWhileRunning { transitions.append($0) }
+        XCTAssertEqual(transitions.last?.matchTime, "01:03")
+        XCTAssertEqual(transitions.last?.periodTimeRemaining, "00:57")
+        XCTAssertEqual(transitions.last?.isInStoppage, true)
+
+        now.addTimeInterval(2)
+        timer.handlePeriodTick()
+        await drainMainQueue()
+        XCTAssertEqual(ticks.last?.matchTime, "01:05")
+        XCTAssertEqual(ticks.last?.periodTime, "00:05")
+        XCTAssertEqual(ticks.last?.periodTimeRemaining, "00:55")
+        XCTAssertEqual(ticks.last?.formattedStoppageTime, "00:02")
+
+        timer.endStoppageWhileRunning { transitions.append($0) }
+        XCTAssertEqual(transitions.last?.isInStoppage, false)
+        now.addTimeInterval(2)
+        timer.handlePeriodTick()
+        await drainMainQueue()
+        XCTAssertEqual(ticks.last?.matchTime, "01:07")
+        XCTAssertEqual(ticks.last?.periodTimeRemaining, "00:53")
+        XCTAssertEqual(ticks.last?.formattedStoppageTime, "00:02")
+        XCTAssertEqual(transitions.count, 2)
+    }
+
+    @MainActor
+    func testObservedExpiry_survivesPauseBeforeDelivery() async {
+        var now = Date(timeIntervalSince1970: 1_000)
+        let timer = TimerManager(now: { now })
+        defer { timer.stopAll() }
+        var boundaries = 0
+        timer.startPeriod(
+            match: Match(duration: 4, numberOfPeriods: 2),
+            currentPeriod: 1, onTick: { _ in },
+            onPeriodEnd: { boundaries += 1 })
+
+        now.addTimeInterval(2)
+        timer.handlePeriodTick()
+        XCTAssertEqual(boundaries, 0)
+        timer.pause { _ in }
+        await drainMainQueue()
+        XCTAssertEqual(boundaries, 1)
+    }
+
+    @MainActor
+    func testObservedExpiry_survivesPauseAndResumeWithoutRepeating() async {
+        var now = Date(timeIntervalSince1970: 1_000)
+        let timer = TimerManager(now: { now })
+        defer { timer.stopAll() }
+        var boundaries = 0
+        timer.startPeriod(
+            match: Match(duration: 4, numberOfPeriods: 2),
+            currentPeriod: 1, onTick: { _ in },
+            onPeriodEnd: { boundaries += 1 })
+
+        now.addTimeInterval(2)
+        timer.handlePeriodTick()
+        timer.pause { _ in }
+        timer.resume { _ in }
+        timer.handlePeriodTick()
+        await drainMainQueue()
+        XCTAssertEqual(boundaries, 1)
+    }
+
+    @MainActor
+    func testRestoreRunningStoppage_advancesBothClocksWithoutStandaloneTimer() async {
+        var now = Date(timeIntervalSince1970: 1_000)
+        let timer = TimerManager(now: { now })
+        defer { timer.stopAll() }
+        var snapshot: TimerManager.Snapshot?
+        let state = TimerManager.PersistenceState(
+            periodStartTime: now.addingTimeInterval(-10),
+            stoppageStartTime: now.addingTimeInterval(-3),
+            stoppageAccumulated: 1,
+            isInStoppage: true)
+        let match = Match(duration: 120, numberOfPeriods: 2)
+        timer.restorePeriod(
+            match: match, currentPeriod: 1, persistenceState: state, isPaused: false,
+            onTick: { snapshot = $0 },
+            onPeriodEnd: { XCTFail("Period has not expired") })
+
+        XCTAssertFalse(timer.hasStandaloneStoppageTimer)
+        now.addTimeInterval(2)
+        timer.handlePeriodTick()
+        await drainMainQueue()
+        XCTAssertEqual(snapshot?.matchTime, "00:12")
+        XCTAssertEqual(snapshot?.periodTimeRemaining, "00:48")
+        XCTAssertEqual(snapshot?.formattedStoppageTime, "00:06")
+        XCTAssertEqual(snapshot?.isInStoppage, true)
+
+        timer.restorePeriod(
+            match: match, currentPeriod: 1, persistenceState: state, isPaused: true,
+            onTick: { _ in },
+            onPeriodEnd: { XCTFail("Paused period cannot expire via its ticking timer") })
+        XCTAssertTrue(timer.hasStandaloneStoppageTimer)
+    }
+
+    @MainActor
+    func testStopAll_ignoresQueuedTicksAndExpiryEvenAfterRestart() async {
+        var now = Date(timeIntervalSince1970: 1_000)
+        let timer = TimerManager(now: { now })
+        defer { timer.stopAll() }
+        let match = Match(duration: 4, numberOfPeriods: 2)
+        timer.startPeriod(
+            match: match, currentPeriod: 1,
+            onTick: { _ in XCTFail("Stopped period emitted a tick") },
+            onPeriodEnd: { XCTFail("Stopped period emitted a boundary") })
+        now.addTimeInterval(2)
+        timer.handlePeriodTick()
+        timer.stopAll()
+
+        var restartedTicks: [TimerManager.Snapshot] = []
+        timer.startPeriod(
+            match: match, currentPeriod: 1,
+            onTick: { restartedTicks.append($0) },
+            onPeriodEnd: { XCTFail("Restarted period has not expired") })
+        now.addTimeInterval(1)
+        timer.handlePeriodTick()
+        await drainMainQueue()
+        XCTAssertFalse(restartedTicks.isEmpty)
+        XCTAssertTrue(restartedTicks.allSatisfy { $0.matchTime == "00:01" })
+    }
+
+    @MainActor
+    private func drainMainQueue() async {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+    }
+
+    @MainActor
     func test_startHalfTime_whenThresholdReached_requestsCueOnce() async throws {
         let lifecycleHaptics = MatchLifecycleHapticsSpy()
         let tm = TimerManager(lifecycleHaptics: lifecycleHaptics)

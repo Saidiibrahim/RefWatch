@@ -1,27 +1,30 @@
+import Combine
 import XCTest
 @testable import RefWatchiOS
 
 @MainActor
 final class BackendAPIClientTests: XCTestCase {
+  private let environment = BackendEnvironment(
+    baseURL: URL(string: "https://api.refwatch.test")!, workOSClientId: "client_UnitTest")
   func testSend_whenAuthenticated_attachesBearerTokenAndDecodesResponse() async throws {
     let transport = BackendTransportSpy(
       status: 200,
-      body: #"{"appUserId":"67d622c8-9976-4e8c-b47b-1883495e21a9","clerkUserId":"user_clerk-not-a-uuid","email":"ref@example.com","displayName":"Ref"}"#.data(using: .utf8)!)
+      body: #"{"appUserId":"67d622c8-9976-4e8c-b47b-1883495e21a9","workosUserId":"user_workos-not-a-uuid","email":"ref@example.com","displayName":"Ref"}"#.data(using: .utf8)!)
     let client = BackendAPIClient(
       baseURL: URL(string: "https://api.refwatch.test")!,
-      tokenProvider: SessionTokenStub(token: "clerk-session-token"),
+      tokenProvider: SessionTokenStub(token: "workos-session-token"),
       transport: transport)
 
     let identity: AuthenticatedIdentity = try await client.send(path: "/api/me")
 
-    XCTAssertEqual(identity.clerkUserId, "user_clerk-not-a-uuid")
+    XCTAssertEqual(identity.workosUserId, "user_workos-not-a-uuid")
     let recordedRequest = transport.lastRequest
     let request = try XCTUnwrap(recordedRequest)
-    XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer clerk-session-token")
+    XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer workos-session-token")
     XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
   }
 
-  func testSend_whenBackendReturns401_surfacesUnauthenticated() async {
+  func testSend_whenBackendReturns401_surfacesRejectedSessionWithoutServerText() async {
     let transport = BackendTransportSpy(
       status: 401,
       body: #"{"message":"Session expired"}"#.data(using: .utf8)!)
@@ -31,7 +34,7 @@ final class BackendAPIClientTests: XCTestCase {
       let _: AuthenticatedIdentity = try await client.send(path: "/api/me")
       XCTFail("Expected request to fail")
     } catch {
-      XCTAssertEqual(error as? BackendAPIError, .unauthenticated(message: "Session expired"))
+      XCTAssertEqual(error as? BackendAPIError, .accountDenied(.sessionRejected))
     }
   }
 
@@ -74,69 +77,69 @@ final class BackendAPIClientTests: XCTestCase {
     }
   }
 
-  func testIdentityProvider_whenClerkAccountChanges_doesNotReusePreviousIdentity() async throws {
-    let first = #"{"appUserId":"67d622c8-9976-4e8c-b47b-1883495e21a9","clerkUserId":"user_a","email":null,"displayName":null}"#.data(using: .utf8)!
-    let second = #"{"appUserId":"36fdd44e-f96e-48d4-ab20-bc12aec3d4f8","clerkUserId":"user_b","email":null,"displayName":null}"#.data(using: .utf8)!
+  func testIdentityProvider_whenWorkOSAccountChanges_doesNotReusePreviousIdentity() async throws {
+    let first = #"{"appUserId":"67d622c8-9976-4e8c-b47b-1883495e21a9","workosUserId":"user_a","email":null,"displayName":null}"#.data(using: .utf8)!
+    let second = #"{"appUserId":"36fdd44e-f96e-48d4-ab20-bc12aec3d4f8","workosUserId":"user_b","email":null,"displayName":null}"#.data(using: .utf8)!
     let transport = BackendSequenceTransport(bodies: [first, first, second])
     let client = BackendAPIClient(
       baseURL: URL(string: "https://api.refwatch.test")!,
       tokenProvider: SessionTokenStub(token: "token"),
       transport: transport)
-    let provider = BackendIdentityProvider(client: client)
+    let provider = BackendIdentityProvider(client: client, environment: environment)
 
-    let firstIdentity = try await provider.authenticatedIdentity(forClerkUserId: "user_a", forceRefresh: false)
-    let cachedFirstIdentity = try await provider.authenticatedIdentity(forClerkUserId: "user_a", forceRefresh: false)
-    let secondIdentity = try await provider.authenticatedIdentity(forClerkUserId: "user_b", forceRefresh: false)
+    let firstIdentity = try await provider.authenticatedIdentity(forWorkOSUserId: "user_a", forceRefresh: false)
+    let cachedFirstIdentity = try await provider.authenticatedIdentity(forWorkOSUserId: "user_a", forceRefresh: false)
+    let secondIdentity = try await provider.authenticatedIdentity(forWorkOSUserId: "user_b", forceRefresh: false)
 
-    XCTAssertEqual(firstIdentity.clerkUserId, "user_a")
+    XCTAssertEqual(firstIdentity.workosUserId, "user_a")
     XCTAssertEqual(cachedFirstIdentity, firstIdentity)
-    XCTAssertEqual(secondIdentity.clerkUserId, "user_b")
+    XCTAssertEqual(secondIdentity.workosUserId, "user_b")
     XCTAssertEqual(transport.requestCount, 3)
   }
 
-  func testIdentityProvider_whenOffline_usesPersistedMappingForSameClerkSubject() async throws {
+  func testIdentityProvider_whenOffline_usesPersistedMappingForSameWorkOSSubject() async throws {
     let suiteName = "BackendIdentityProviderTests.\(UUID().uuidString)"
     let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
     defer { defaults.removePersistentDomain(forName: suiteName) }
-    let identityBody = #"{"appUserId":"67d622c8-9976-4e8c-b47b-1883495e21a9","clerkUserId":"user_a","email":null,"displayName":null}"#.data(using: .utf8)!
+    let identityBody = #"{"appUserId":"67d622c8-9976-4e8c-b47b-1883495e21a9","workosUserId":"user_a","email":null,"displayName":null}"#.data(using: .utf8)!
     let onlineClient = BackendAPIClient(
       baseURL: URL(string: "https://api.refwatch.test")!,
       tokenProvider: SessionTokenStub(token: "token"),
       transport: BackendTransportSpy(status: 200, body: identityBody))
-    let onlineProvider = BackendIdentityProvider(client: onlineClient, defaults: defaults)
+    let onlineProvider = BackendIdentityProvider(client: onlineClient, environment: environment, defaults: defaults)
     let expected = try await onlineProvider.authenticatedIdentity(
-      forClerkUserId: "user_a",
+      forWorkOSUserId: "user_a",
       forceRefresh: false)
 
     let offlineClient = BackendAPIClient(
       baseURL: URL(string: "https://api.refwatch.test")!,
       tokenProvider: SessionTokenStub(token: "token"),
       transport: FailingBackendTransport())
-    let restoredProvider = BackendIdentityProvider(client: offlineClient, defaults: defaults)
+    let restoredProvider = BackendIdentityProvider(client: offlineClient, environment: environment, defaults: defaults)
     let restored = try await restoredProvider.authenticatedIdentity(
-      forClerkUserId: "user_a",
+      forWorkOSUserId: "user_a",
       forceRefresh: false)
 
     XCTAssertEqual(restored, expected)
   }
 
-  func testIdentityProvider_whenTokenUnavailableOffline_usesPersistedMappingForSameClerkSubject() async throws {
+  func testIdentityProvider_whenTokenUnavailableOffline_usesPersistedMappingForSameWorkOSSubject() async throws {
     let suiteName = "BackendIdentityProviderTests.\(UUID().uuidString)"
     let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
     defer { defaults.removePersistentDomain(forName: suiteName) }
     let expected = AuthenticatedIdentity(
-      clerkUserId: "user_a",
+      workosUserId: "user_a",
       appUserId: "67d622c8-9976-4e8c-b47b-1883495e21a9",
       email: nil,
       displayName: nil)
-    defaults.set(try JSONEncoder().encode(expected), forKey: "RefWatch.backendIdentity.v1")
+    defaults.set(try JSONEncoder().encode(expected), forKey: environment.identityCacheKey)
     let client = BackendAPIClient(
       baseURL: URL(string: "https://api.refwatch.test")!,
       tokenProvider: FailingSessionTokenStub(),
       transport: FailingBackendTransport())
 
-    let restored = try await BackendIdentityProvider(client: client, defaults: defaults)
-      .authenticatedIdentity(forClerkUserId: "user_a", forceRefresh: false)
+    let restored = try await BackendIdentityProvider(client: client, environment: environment, defaults: defaults)
+      .authenticatedIdentity(forWorkOSUserId: "user_a", forceRefresh: false)
 
     XCTAssertEqual(restored, expected)
   }
@@ -145,18 +148,111 @@ final class BackendAPIClientTests: XCTestCase {
     let suiteName = "BackendIdentityProviderTests.\(UUID().uuidString)"
     let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
     defer { defaults.removePersistentDomain(forName: suiteName) }
-    let identityBody = #"{"appUserId":"67d622c8-9976-4e8c-b47b-1883495e21a9","clerkUserId":"user_a","email":null,"displayName":null}"#.data(using: .utf8)!
+    let identityBody = #"{"appUserId":"67d622c8-9976-4e8c-b47b-1883495e21a9","workosUserId":"user_a","email":null,"displayName":null}"#.data(using: .utf8)!
     let provider = BackendIdentityProvider(
       client: BackendAPIClient(
         baseURL: URL(string: "https://api.refwatch.test")!,
         tokenProvider: SessionTokenStub(token: "token"),
         transport: BackendTransportSpy(status: 200, body: identityBody)),
+      environment: environment,
       defaults: defaults)
-    _ = try await provider.authenticatedIdentity(forClerkUserId: "user_a", forceRefresh: false)
+    _ = try await provider.authenticatedIdentity(forWorkOSUserId: "user_a", forceRefresh: false)
 
-    await provider.invalidateCachedIdentity(forClerkUserId: "user_a")
+    provider.invalidateCachedIdentity(forWorkOSUserId: "user_a")
 
-    XCTAssertNil(defaults.data(forKey: "RefWatch.backendIdentity.v1"))
+    XCTAssertNil(defaults.data(forKey: environment.identityCacheKey))
+  }
+
+  func testIdentityProvider_whenClientOrBackendChanges_doesNotUseAnOfflineMapping() async throws {
+    let suiteName = "BackendIdentityProviderTests.\(UUID().uuidString)"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+    let identityBody = #"{"appUserId":"67d622c8-9976-4e8c-b47b-1883495e21a9","workosUserId":"user_a"}"#.data(using: .utf8)!
+    let online = BackendAPIClient(
+      baseURL: environment.baseURL, tokenProvider: SessionTokenStub(token: "token"),
+      transport: BackendTransportSpy(status: 200, body: identityBody))
+    let provider = BackendIdentityProvider(client: online, environment: environment, defaults: defaults)
+    _ = try await provider.authenticatedIdentity(forWorkOSUserId: "user_a", forceRefresh: false)
+
+    let otherEnvironments = [
+      BackendEnvironment(baseURL: environment.baseURL, workOSClientId: "client_Other"),
+      BackendEnvironment(baseURL: URL(string: "https://staging.refwatch.test")!, workOSClientId: environment.workOSClientId),
+    ]
+    for other in otherEnvironments {
+      let offline = BackendAPIClient(
+        baseURL: other.baseURL, tokenProvider: SessionTokenStub(token: "token"),
+        transport: FailingBackendTransport())
+      let otherProvider = BackendIdentityProvider(client: offline, environment: other, defaults: defaults)
+      do {
+        _ = try await otherProvider.authenticatedIdentity(forWorkOSUserId: "user_a", forceRefresh: false)
+        XCTFail("Unexpected cross-environment mapping")
+      } catch BackendAPIError.transport {
+        continue
+      }
+    }
+  }
+
+  func testColdLaunch_whenTheServerRejectsTheSavedSession_requiresReauthentication() async throws {
+    let suite = "ColdLaunchTests.\(UUID().uuidString)"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let account = AuthenticatedIdentity(
+      workosUserId: "user_a", appUserId: UUID().uuidString, email: nil, displayName: nil)
+    defaults.set(try JSONEncoder().encode(account), forKey: environment.identityCacheKey)
+    let controller = WorkOSAuthController.previewSignedIn(userId: account.workosUserId)
+    let client = BackendAPIClient(
+      baseURL: environment.baseURL, tokenProvider: controller,
+      transport: BackendTransportSpy(status: 401, body: Data()))
+    let resolver = BackendIdentityProvider(client: client, environment: environment, defaults: defaults)
+    let state = BackendAuthStateProvider(workOSStateProvider: controller, identityProvider: resolver)
+    let denied = expectation(description: "The rejected session cannot use the offline account")
+    let subscription = state.$resolutionState.sink {
+      if $0 == .denied(.sessionRejected) { denied.fulfill() }
+    }
+    defer { subscription.cancel() }
+    await fulfillment(of: [denied], timeout: 2)
+    XCTAssertNil(state.currentUserId)
+    XCTAssertNil(defaults.data(forKey: environment.identityCacheKey))
+  }
+
+  func testIdentityProvider_whenAPIRejectsSession_neverUsesOrKeepsCachedMapping() async throws {
+    let suiteName = "BackendIdentityProviderTests.\(UUID().uuidString)"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+    let previous = AuthenticatedIdentity(
+      workosUserId: "user_a", appUserId: "67d622c8-9976-4e8c-b47b-1883495e21a9",
+      email: nil, displayName: nil)
+    defaults.set(try JSONEncoder().encode(previous), forKey: environment.identityCacheKey)
+    let client = BackendAPIClient(
+      baseURL: environment.baseURL, tokenProvider: SessionTokenStub(token: "token"),
+      transport: BackendTransportSpy(status: 403, body: Data()))
+    let provider = BackendIdentityProvider(client: client, environment: environment, defaults: defaults)
+
+    do {
+      _ = try await provider.authenticatedIdentity(forWorkOSUserId: "user_a", forceRefresh: false)
+      XCTFail("Rejected accounts cannot restore cached identity")
+    } catch BackendAPIError.forbidden {
+      XCTAssertNil(defaults.data(forKey: environment.identityCacheKey))
+    }
+  }
+
+  func testIdentityProvider_whenOnlyLegacyMappingExists_doesNotReuseIt() async throws {
+    let suiteName = "BackendIdentityProviderTests.\(UUID().uuidString)"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+    let legacy = Data(#"{"appUserId":"67d622c8-9976-4e8c-b47b-1883495e21a9","clerkUserId":"user_a"}"#.utf8)
+    defaults.set(legacy, forKey: "RefWatch.backendIdentity.v1")
+    let client = BackendAPIClient(
+      baseURL: environment.baseURL, tokenProvider: SessionTokenStub(token: "token"),
+      transport: FailingBackendTransport())
+    let provider = BackendIdentityProvider(client: client, environment: environment, defaults: defaults)
+
+    do {
+      _ = try await provider.authenticatedIdentity(forWorkOSUserId: "user_a", forceRefresh: false)
+      XCTFail("Legacy mapping must not resolve a WorkOS identity")
+    } catch BackendAPIError.transport {
+      XCTAssertEqual(defaults.data(forKey: "RefWatch.backendIdentity.v1"), legacy)
+    }
   }
 
   func testReferenceCatalogTeams_usesAuthenticatedBackendContract() async throws {
@@ -246,9 +342,7 @@ private struct SessionTokenStub: SessionTokenProviding {
 
 @MainActor
 private struct FailingSessionTokenStub: SessionTokenProviding {
-  struct TokenUnavailable: Error {}
-
-  func sessionToken() async throws -> String { throw TokenUnavailable() }
+  func sessionToken() async throws -> String { throw WorkOSAuthError.temporarilyUnavailable }
 }
 
 @MainActor

@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleDisplayName</key>
-	<string>$(PRODUCT_NAME)</string>
+	<string>RefWatch</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIconName</key>
@@ -28,13 +28,27 @@
 				<string>$(URL_SCHEME)</string>
 			</array>
 		</dict>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>None</string>
+			<key>CFBundleURLName</key>
+			<string>ai.ibby.refwatch.auth</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>ai.ibby.refwatch</string>
+			</array>
+		</dict>
 	</array>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>BACKEND_API_BASE_URL</key>
 	<string>$(BACKEND_API_BASE_URL)</string>
-	<key>CLERK_PUBLISHABLE_KEY</key>
-	<string>$(CLERK_PUBLISHABLE_KEY)</string>
+	<key>WORKOS_CLIENT_ID</key>
+	<string>$(WORKOS_CLIENT_ID)</string>
+	<key>WORKOS_STAGING_CLIENT_ID</key>
+	<string>$(WORKOS_STAGING_CLIENT_ID)</string>
+	<key>BACKEND_STAGING_API_BASE_URL</key>
+	<string>$(BACKEND_STAGING_API_BASE_URL)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>ITSAppUsesNonExemptEncryption</key>

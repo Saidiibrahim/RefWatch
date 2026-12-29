@@ -15,6 +15,9 @@ struct MatchHistoryView: View {
   let matchSyncController: MatchHistorySyncControlling?
   @Environment(\.journalStore) private var journalStore
   @State private var items: [CompletedMatch] = []
+  @State private var recoveryItems: [MatchRecoverySummary] = []
+  @State private var loadedRecoverySession: MatchRecoverySession?
+  @State private var recoveryUnavailable = false
   @State private var searchText: String = ""
   @State private var isLoading: Bool = false
   @State private var isSyncing: Bool = false
@@ -38,8 +41,10 @@ struct MatchHistoryView: View {
         .padding(.vertical, 8)
       }
 
+      self.recoverySection
+
       let data = self.filteredItems
-      if data.isEmpty {
+      if data.isEmpty && self.filteredRecoveryItems.isEmpty && !(self.recoverySessionMatches && self.recoveryUnavailable) {
         if self.searchText.isEmpty {
           VStack(spacing: 12) {
             ContentUnavailableView(
@@ -60,7 +65,7 @@ struct MatchHistoryView: View {
             systemImage: "magnifyingglass",
             description: Text("No matches found for \"\(self.searchText)\"."))
         }
-      } else {
+      } else if !data.isEmpty {
         ForEach(data) { item in
           NavigationLink(destination: MatchHistoryDetailView(snapshot: item)) {
             HStack {
@@ -78,10 +83,10 @@ struct MatchHistoryView: View {
           }
         }
         .onDelete(perform: self.delete)
+      }
 
-        // Paging footer: infinite scroll trigger and loading state
-        if self.hasMore || self.isLoading {
-          HStack {
+      if (!data.isEmpty || (!self.items.isEmpty && self.searchText.isEmpty)) && (self.hasMore || self.isLoading) {
+        HStack {
             Spacer()
             if self.isLoading {
               ProgressView()
@@ -98,7 +103,6 @@ struct MatchHistoryView: View {
             }
             Spacer()
           }
-        }
       }
     }
     .navigationTitle("History")
@@ -112,10 +116,17 @@ struct MatchHistoryView: View {
       if self.items.isEmpty {
         // Schedule to next runloop to avoid mutations during initial layout
         DispatchQueue.main.async { self.resetAndLoadFirstPage() }
+      } else {
+        self.loadRecoveryItems()
       }
     }
     .onReceive(NotificationCenter.default.publisher(for: .matchHistoryDidChange).receive(on: RunLoop.main)) { _ in
       DispatchQueue.main.async { self.resetAndLoadFirstPage() }
+    }
+    .onReceive(self.recoverySessionChanges) { session in
+      if self.loadedRecoverySession != session {
+        self.resetAndLoadFirstPage()
+      }
     }
     .onChange(of: self.matchViewModel.matchCompleted) { _, completed in
       if completed {
@@ -129,6 +140,7 @@ struct MatchHistoryView: View {
   }
 
   private func resetAndLoadFirstPage() {
+    self.loadRecoveryItems()
     self.items = []
     self.nextCursor = nil
     self.hasMore = true
@@ -163,11 +175,86 @@ struct MatchHistoryView: View {
   }
 
   private var filteredItems: [CompletedMatch] {
+    let recoveryIDs = self.recoverySessionMatches ? Set(self.recoveryItems.map(\.id)) : []
+    let normalItems = self.items.filter { !recoveryIDs.contains($0.id) }
     let q = self.searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    guard !q.isEmpty else { return self.items }
-    return self.items.filter { item in
+    guard !q.isEmpty else { return normalItems }
+    return normalItems.filter { item in
       item.match.homeTeam.lowercased().contains(q) ||
         item.match.awayTeam.lowercased().contains(q)
+    }
+  }
+
+  private var recoverySource: MatchRecoveryReading? {
+    self.historyStore as? MatchRecoveryReading
+  }
+
+  private var recoverySessionChanges: AnyPublisher<MatchRecoverySession?, Never> {
+    self.recoverySource?.recoverySessionPublisher ?? Empty().eraseToAnyPublisher()
+  }
+
+  private var recoverySessionMatches: Bool {
+    guard let loadedRecoverySession else { return false }
+    return self.recoverySource?.recoverySession == loadedRecoverySession
+  }
+
+  private var filteredRecoveryItems: [MatchRecoverySummary] {
+    guard self.recoverySessionMatches else { return [] }
+    let query = self.searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !query.isEmpty else { return self.recoveryItems }
+    return self.recoveryItems.filter {
+      $0.homeTeam.localizedCaseInsensitiveContains(query) || $0.awayTeam.localizedCaseInsensitiveContains(query)
+    }
+  }
+
+  @ViewBuilder
+  private var recoverySection: some View {
+    if let source = self.recoverySource, let session = self.loadedRecoverySession, self.recoverySessionMatches {
+      let visible = self.filteredRecoveryItems
+      if !visible.isEmpty || self.recoveryUnavailable {
+        Section("Saved for Recovery") {
+          if self.recoveryUnavailable {
+            Text("Saved copies couldn’t be loaded. Refresh History to try again.")
+              .foregroundStyle(.secondary)
+          }
+          ForEach(visible) { item in
+            NavigationLink(destination: MatchRecoveryDetailView(summary: item, source: source, session: session)) {
+              HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                  let name = item.homeTeam.isEmpty && item.awayTeam.isEmpty
+                    ? "Saved match" : "\(item.homeTeam) vs \(item.awayTeam)"
+                  Text(name).font(.body)
+                  Text(item.reason.title)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+                Spacer()
+                if !item.homeTeam.isEmpty || !item.awayTeam.isEmpty {
+                  Text("\(item.homeScore) – \(item.awayScore)")
+                    .font(.headline)
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  private func loadRecoveryItems() {
+    guard let source = self.recoverySource, let session = source.recoverySession else {
+      self.recoveryItems = []
+      self.loadedRecoverySession = nil
+      self.recoveryUnavailable = false
+      return
+    }
+    if self.loadedRecoverySession != session { self.recoveryItems = [] }
+    self.loadedRecoverySession = session
+    do {
+      self.recoveryItems = try source.recoverySummaries()
+      self.recoveryUnavailable = false
+    } catch {
+      self.recoveryUnavailable = true
     }
   }
 
@@ -190,9 +277,9 @@ struct MatchHistoryView: View {
 
   @MainActor
   private func deleteMatches(at offsets: IndexSet) async {
-    // Deletion operates on base items, not filtered view
-    for i in offsets {
-      let id = self.filteredItems[i].id
+    let filtered = self.filteredItems
+    let ids = offsets.compactMap { filtered.indices.contains($0) ? filtered[$0].id : nil }
+    for id in ids {
       self.matchViewModel.deleteCompletedMatch(id: id)
       try? await self.journalStore.deleteAll(for: id)
     }

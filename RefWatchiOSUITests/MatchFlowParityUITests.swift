@@ -83,6 +83,53 @@ final class MatchFlowParityUITests: XCTestCase {
         pauseCell.tap()
 
         XCTAssertTrue(app.buttons["Resume"].waitForExistence(timeout: 3))
-        XCTAssertFalse(app.buttons["Advance to Next Period"].exists)
+        XCTAssertTrue(app.navigationBars["Match Actions"].waitForNonExistence(timeout: 4))
+        app.navigationBars.buttons["Actions"].tap()
+        let resume = app.cells.buttons["Resume Timer"]
+        XCTAssertTrue(resume.waitForExistence(timeout: 4))
+        XCTAssertFalse(app.cells.buttons["Pause Timer"].exists)
+        XCTAssertFalse(app.cells.buttons["Start Next Period"].exists)
+        resume.tap()
+        XCTAssertTrue(app.navigationBars["Match Actions"].waitForNonExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["Pause"].isHittable)
+    }
+
+    func testDismissedSecondHalfKickoff_reopensFromActionsAndStartsPlay() {
+        startDefaultMatch()
+        app.navigationBars.buttons["Actions"].tap()
+        let end = app.cells.buttons["End Current Period"]
+        XCTAssertTrue(end.waitForExistence(timeout: 4))
+        end.tap()
+        let yes = app.buttons["Yes"]
+        XCTAssertTrue(yes.waitForExistence(timeout: 4))
+        yes.tap()
+        let halftime = app.buttons["Start Half‑time"]
+        XCTAssertTrue(halftime.waitForExistence(timeout: 4))
+        XCTAssertFalse(app.buttons["Start"].exists)
+        halftime.tap()
+        let finishBreak = app.buttons["End Half‑time"]
+        XCTAssertTrue(finishBreak.waitForExistence(timeout: 4))
+        finishBreak.tap()
+        XCTAssertTrue(yes.waitForExistence(timeout: 4))
+        yes.tap()
+
+        let kickoff = app.buttons["awayTeamButton"]
+        XCTAssertTrue(kickoff.waitForExistence(timeout: 5))
+        kickoff.swipeDown(velocity: .fast)
+        XCTAssertTrue(kickoff.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Second Half Kickoff"].isHittable)
+        XCTAssertFalse(app.buttons["Start"].exists)
+        app.navigationBars.buttons["Actions"].tap()
+        let reopen = app.cells.buttons["Second Half Kickoff"]
+        XCTAssertTrue(reopen.waitForExistence(timeout: 4))
+        XCTAssertFalse(app.cells.buttons["Start Next Period"].exists)
+        XCTAssertFalse(app.cells.buttons["Resume Timer"].exists)
+        reopen.tap()
+        XCTAssertTrue(kickoff.waitForExistence(timeout: 5))
+        kickoff.tap()
+        app.buttons["Start"].tap()
+        XCTAssertTrue(kickoff.waitForNonExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["Second Half"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["Pause"].isHittable)
     }
 }

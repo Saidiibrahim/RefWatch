@@ -2,6 +2,7 @@ import XCTest
 @testable import RefWatchiOS
 import RefWatchCore
 
+@MainActor
 final class ScheduleRemoteContractTests: XCTestCase {
   func testScheduledMatchRowDTODecodesMatchSheets() throws {
     let decoder = ScheduleRemoteContract.makeDecoder()

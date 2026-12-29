@@ -1,24 +1,21 @@
 import Foundation
 
-/// Separates Clerk's authentication subject from the app's internal database user ID.
+/// Resolves a WorkOS subject into the internal UUID that owns RefWatch data.
 struct AuthenticatedIdentity: Codable, Equatable, Sendable {
-  let clerkUserId: String
+  let workosUserId: String
   let appUserId: String
   let email: String?
   let displayName: String?
 }
 
+@MainActor
 protocol AuthenticatedIdentityProviding {
   func authenticatedIdentity(
-    forClerkUserId clerkUserId: String,
+    forWorkOSUserId subject: String,
     forceRefresh: Bool) async throws -> AuthenticatedIdentity
-  func invalidateCachedIdentity(forClerkUserId clerkUserId: String) async
+  func invalidateCachedIdentity(forWorkOSUserId subject: String)
 }
 
 extension AuthenticatedIdentityProviding {
-  func authenticatedIdentity(forClerkUserId clerkUserId: String) async throws -> AuthenticatedIdentity {
-    try await authenticatedIdentity(forClerkUserId: clerkUserId, forceRefresh: false)
-  }
-
-  func invalidateCachedIdentity(forClerkUserId _: String) async {}
+  func invalidateCachedIdentity(forWorkOSUserId _: String) {}
 }

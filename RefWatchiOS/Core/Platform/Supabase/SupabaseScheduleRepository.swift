@@ -22,6 +22,7 @@ final class BackendScheduleRepository: ScheduleStoring {
   private let authStateProvider: AuthStateProviding
   private let backlog: ScheduleSyncBacklogStoring
   private let dateProvider: () -> Date
+  private let diagnosticsNotifications: NotificationCenter
   private let log = AppLog.supabase
   private let pullInterval: TimeInterval
 
@@ -39,6 +40,7 @@ final class BackendScheduleRepository: ScheduleStoring {
     api: ScheduleRemoteServing,
     backlog: ScheduleSyncBacklogStoring,
     metadataPersistor: ScheduleMetadataPersisting? = nil,
+    diagnosticsNotifications: NotificationCenter = .default,
     dateProvider: @escaping () -> Date = Date.init,
     pullInterval: TimeInterval = 300)
   {
@@ -48,6 +50,7 @@ final class BackendScheduleRepository: ScheduleStoring {
     self.backlog = backlog
     self.metadataPersistor = metadataPersistor ?? store
     self.dateProvider = dateProvider
+    self.diagnosticsNotifications = diagnosticsNotifications
     self.pullInterval = pullInterval
     self.pendingDeletions = backlog.loadPendingDeletionIDs()
     publishSyncStatus()
@@ -148,13 +151,6 @@ extension BackendScheduleRepository {
       self.pullTask = nil
       self.pendingPushes.removeAll()
       self.pendingDeletions.removeAll()
-      self.backlog.clearAll()
-      do {
-        try self.store.wipeAllForLogout()
-        self.log.notice("Cleared scheduled matches after sign-out")
-      } catch {
-        self.log.error("Failed to wipe scheduled matches on sign-out: \(error.localizedDescription, privacy: .public)")
-      }
       publishSyncStatus()
     case let .signedIn(userId, _, _):
       guard let uuid = UUID(uuidString: userId) else {
@@ -476,7 +472,7 @@ extension BackendScheduleRepository {
       "signedIn": self.ownerUUID != nil,
       "timestamp": self.dateProvider(),
     ]
-    NotificationCenter.default.post(name: .syncStatusUpdate, object: nil, userInfo: info)
+    diagnosticsNotifications.post(name: .syncStatusUpdate, object: nil, userInfo: info)
   }
 
   private func requireOwnerUUID(operation: String) throws -> UUID {

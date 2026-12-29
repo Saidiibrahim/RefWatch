@@ -15,7 +15,6 @@ struct FullTimeView_iOS: View {
     @Environment(\.theme) private var theme
     @State private var showingConfirm = false
     @State private var showingSaveError = false
-    @State private var saveErrorMessage: String = ""
 
     var body: some View {
         NavigationStack {
@@ -39,9 +38,15 @@ struct FullTimeView_iOS: View {
                 Spacer()
 
                 Button {
-                    showingConfirm = true
+                    if matchViewModel.isFinalSavePending {
+                        finishMatch()
+                    } else {
+                        showingConfirm = true
+                    }
                 } label: {
-                    Label(LocalizedStringKey("end_match_cta"), systemImage: "checkmark.circle.fill")
+                    Label(
+                        LocalizedStringKey(matchViewModel.isFinalSavePending ? "retry_save_cta" : "end_match_cta"),
+                        systemImage: "checkmark.circle.fill")
                         .font(theme.typography.heroTitle)
                         .frame(maxWidth: .infinity)
                 }
@@ -54,13 +59,7 @@ struct FullTimeView_iOS: View {
             .alert("end_match_alert_title", isPresented: $showingConfirm) {
                 Button("common_cancel", role: .cancel) {}
                 Button("common_end", role: .destructive) {
-                    matchViewModel.finalizeMatch()
-                    if let err = matchViewModel.lastPersistenceError, !err.isEmpty {
-                        saveErrorMessage = err
-                        showingSaveError = true
-                    } else {
-                        dismiss() // dismiss Full Time sheet; timer view handles popping
-                    }
+                    finishMatch()
                 }
             } message: {
                 Text("end_match_alert_message")
@@ -68,8 +67,17 @@ struct FullTimeView_iOS: View {
             .alert("save_failed_alert_title", isPresented: $showingSaveError) {
                 Button("common_ok", role: .cancel) {}
             } message: {
-                Text(saveErrorMessage.isEmpty ? String(localized: "save_failed_alert_fallback") : saveErrorMessage)
+                Text("save_failed_retry_message")
             }
+        }
+        .interactiveDismissDisabled(matchViewModel.isFinalSavePending)
+    }
+
+    private func finishMatch() {
+        if matchViewModel.finalizeMatch() {
+            dismiss()
+        } else {
+            showingSaveError = true
         }
     }
 

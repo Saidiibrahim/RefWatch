@@ -8,12 +8,13 @@
 import Foundation
 
 public protocol ConnectivitySyncProviding {
-    var isAvailable: Bool { get }
-    func sendCompletedMatch(_ match: CompletedMatch)
+  @MainActor var completedMatchOwnerID: UUID? { get }
+  /// Queues a bound match durably before returning.
+  @MainActor func sendCompletedMatch(_ match: CompletedMatch) throws
 }
 
 // Extended, optional API for lightweight schedule status updates (watch → iOS).
 public protocol ConnectivitySyncProvidingExtended: ConnectivitySyncProviding {
-    func sendScheduleStatusUpdate(scheduledId: UUID, status: String)
+  @MainActor func sendScheduleStatusUpdate(scheduledId: UUID, status: String, ownerID: UUID?)
 }
 

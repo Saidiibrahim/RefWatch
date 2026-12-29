@@ -40,11 +40,13 @@ final class SyncDiagnosticsCenter: ObservableObject {
   @Published private(set) var scheduleStatus = SyncComponentStatus()
   @Published private(set) var aggregateStatus = SyncComponentStatus()
 
+  private let center: NotificationCenter
   private let clock: () -> Date
   private var observerTokens: [NSObjectProtocol] = []
   private var statuses: [Component: SyncComponentStatus] = [:]
 
   init(center: NotificationCenter = .default, clock: @escaping () -> Date = Date.init) {
+    self.center = center
     self.clock = clock
 
     let nonrecoverable = center.addObserver(
@@ -87,7 +89,7 @@ final class SyncDiagnosticsCenter: ObservableObject {
 
   deinit {
     for token in observerTokens {
-      NotificationCenter.default.removeObserver(token)
+      center.removeObserver(token)
     }
     observerTokens.removeAll()
   }

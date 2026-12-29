@@ -2,7 +2,7 @@
 //  JournalRemoteContract.swift
 //  RefWatchiOS
 //
-//  Network layer for syncing journal assessments with Supabase.
+//  Network contract for downloading and saving match assessments.
 //
 
 import Foundation
@@ -25,6 +25,7 @@ struct JournalRemoteContract {
     let toImprove: String?
     let createdAt: Date
     let updatedAt: Date
+    var deletedAt: Date? = nil
   }
 
   struct AssessmentRequest: Equatable, Sendable {
@@ -36,7 +37,7 @@ struct JournalRemoteContract {
     let wentWell: String?
     let toImprove: String?
     let createdAt: Date
-    let updatedAt: Date
+    let baseUpdatedAt: String?
   }
 
   struct SyncResult: Equatable, Sendable {

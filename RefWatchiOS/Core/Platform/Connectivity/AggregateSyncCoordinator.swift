@@ -19,6 +19,7 @@ final class AggregateSyncCoordinator {
   private let auth: AuthStateProviding
   private let client: IOSConnectivitySyncClient
   private let builder: AggregateSnapshotBuilder
+  private let diagnosticsNotifications: NotificationCenter
 
   private var cancellables = Set<AnyCancellable>()
   private var historyObserver: NSObjectProtocol?
@@ -39,7 +40,8 @@ final class AggregateSyncCoordinator {
     auth: AuthStateProviding,
     client: IOSConnectivitySyncClient,
     builder: AggregateSnapshotBuilder,
-    acknowledgedChangeIdsProvider: @escaping () -> [UUID] = { [] })
+    acknowledgedChangeIdsProvider: @escaping () -> [UUID] = { [] },
+    diagnosticsNotifications: NotificationCenter = .default)
   {
     self.teamStore = teamStore
     self.competitionStore = competitionStore
@@ -49,6 +51,7 @@ final class AggregateSyncCoordinator {
     self.auth = auth
     self.client = client
     self.builder = builder
+    self.diagnosticsNotifications = diagnosticsNotifications
     self.acknowledgedChangeIdsProvider = acknowledgedChangeIdsProvider
   }
 
@@ -120,7 +123,7 @@ final class AggregateSyncCoordinator {
       triggerSnapshotRefresh()
       sendManualStatusUpdate()
     } catch {
-      NotificationCenter.default.post(name: .syncNonrecoverableError, object: nil, userInfo: [
+      self.diagnosticsNotifications.post(name: .syncNonrecoverableError, object: nil, userInfo: [
         "error": error.localizedDescription,
         "context": "ios.aggregate.manualSync",
       ])
@@ -236,6 +239,10 @@ extension AggregateSyncCoordinator {
   }
 
   private func handleManualSyncRequest(_ request: ManualSyncRequestMessage) async {
+    if request.reason == .connectivity {
+      self.requestSnapshotRefresh()
+      return
+    }
     await self.manualSync(reason: request.reason)
   }
 }

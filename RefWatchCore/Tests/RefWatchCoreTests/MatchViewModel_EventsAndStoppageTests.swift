@@ -66,7 +66,7 @@ final class MatchViewModel_EventsAndStoppageTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(second, 2)
     }
 
-    func test_goal_sets_pending_confirmation() async throws {
+    func test_goal_sets_pending_confirmation() {
         let vm = MatchViewModel()
         vm.configureMatch(duration: 45, periods: 2, halfTimeLength: 15, hasExtraTime: false, hasPenalties: false)
 
@@ -87,7 +87,7 @@ final class MatchViewModel_EventsAndStoppageTests: XCTestCase {
         }
         XCTAssertEqual(confirmation.event.team, .home)
 
-        await vm.clearPendingConfirmation(id: confirmation.id)
+        vm.clearPendingConfirmation(id: confirmation.id)
         XCTAssertNil(vm.pendingConfirmation)
     }
 

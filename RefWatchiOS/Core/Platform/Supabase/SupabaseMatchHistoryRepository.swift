@@ -1,20 +1,32 @@
-//
-//  BackendMatchHistoryRepository.swift
-//  RefWatchiOS
-//
-//  Wraps the SwiftData match history store with Supabase synchronisation.
-//  Local saves remain instant; the repository pushes completed matches to the
-//  backend and periodically pulls remote updates for reconciliation.
-//
-
 import Combine
+import CryptoKit
 import Foundation
 import OSLog
 import RefWatchCore
 import SwiftData
 
 @MainActor
-final class BackendMatchHistoryRepository: MatchHistoryStoring, MatchHistorySyncControlling {
+final class BackendMatchHistoryRepository: WatchMatchHistoryStoring, MatchHistorySyncControlling, MatchRecoveryReading {
+  enum SyncError: LocalizedError {
+    case wrongOwner
+    case deletedMatch
+    case invalidLocalSnapshot
+    case newerRemoteVersion
+    case inconsistentUpload
+    case recoveryRequired
+
+    var errorDescription: String? {
+      switch self {
+      case .wrongOwner: "This match belongs to a different RefWatch account."
+      case .deletedMatch: "This match has already been deleted."
+      case .invalidLocalSnapshot: "The saved match could not be prepared for sync."
+      case .newerRemoteVersion: "A newer version of this match is already online. Your local copy has been kept."
+      case .inconsistentUpload: "The server receipt differs from the saved upload. Your local copy has been kept."
+      case .recoveryRequired: "This match is saved for recovery. Open History to export the saved copy."
+      }
+    }
+  }
+
   private let store: SwiftDataMatchHistoryStore
   private let api: MatchRemoteServing
   private let authStateProvider: AuthStateProviding
@@ -24,15 +36,25 @@ final class BackendMatchHistoryRepository: MatchHistoryStoring, MatchHistorySync
   private let pullInterval: TimeInterval
   private let initialBackoff: TimeInterval
   private let maxBackoff: TimeInterval
+  private let diagnosticsNotifications: NotificationCenter
   private let log = AppLog.supabase
+  private static let versionFormatter: ISO8601DateFormatter = {
+    let formatter = ISO8601DateFormatter()
+    formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    return formatter
+  }()
 
   private var ownerUUID: UUID?
+  private var sessionGeneration = UUID()
+  private let recoverySessions = CurrentValueSubject<MatchRecoverySession?, Never>(nil)
   private var authCancellable: AnyCancellable?
   private var processingTask: Task<Void, Never>?
+  private var retryTask: Task<Void, Never>?
   private var pullTask: Task<Void, Never>?
   private var pendingPushes: Set<UUID> = []
-  private var pushMetadata: [UUID: MatchSyncPushMetadata] = [:]
   private var pendingDeletions: Set<UUID> = []
+  private var blockedOperations: Set<UUID> = []
+  private var retryMetadata: [UUID: MatchSyncPushMetadata] = [:]
   private var remoteCursor: Date? = BackendQuery.initialCollectionSyncFloor
 
   init(
@@ -44,7 +66,8 @@ final class BackendMatchHistoryRepository: MatchHistoryStoring, MatchHistorySync
     deviceIdProvider: @escaping () -> String? = { nil },
     pullInterval: TimeInterval = 600,
     initialBackoff: TimeInterval = 5,
-    maxBackoff: TimeInterval = 300)
+    maxBackoff: TimeInterval = 300,
+    diagnosticsNotifications: NotificationCenter = .default)
   {
     self.store = store
     self.authStateProvider = authStateProvider
@@ -55,437 +78,543 @@ final class BackendMatchHistoryRepository: MatchHistoryStoring, MatchHistorySync
     self.pullInterval = pullInterval
     self.initialBackoff = initialBackoff
     self.maxBackoff = maxBackoff
-    self.pendingDeletions = backlog.loadPendingDeletionIDs()
-    self.pushMetadata = backlog.loadPendingPushMetadata()
-
-    restoreStateFromStore()
-
-    if let userId = authStateProvider.currentUserId,
-       let uuid = UUID(uuidString: userId)
-    {
-      self.ownerUUID = uuid
-    }
+    self.diagnosticsNotifications = diagnosticsNotifications
 
     self.authCancellable = authStateProvider.statePublisher
       .receive(on: DispatchQueue.main)
-      .sink { [weak self] state in
-        Task { @MainActor in
-          await self?.handleAuthState(state)
-        }
+      .sink { [weak self] _ in
+        Task { @MainActor in self?.refreshOwner() }
       }
 
-    if self.ownerUUID != nil {
-      scheduleInitialSync()
-    }
+    refreshOwner()
   }
 
   deinit {
     authCancellable?.cancel()
     processingTask?.cancel()
+    retryTask?.cancel()
     pullTask?.cancel()
   }
 
-  // MARK: - MatchHistoryStoring
-
   func loadAll() throws -> [CompletedMatch] {
-    try self.store.loadAll()
+    guard let owner = currentOwner, owner == ownerUUID else { return [] }
+    return try store.loadAll().filter { $0.ownerId.flatMap(UUID.init(uuidString:)) == owner }
   }
 
   func save(_ match: CompletedMatch) throws {
-    _ = try ensureOwnerUUID(operation: "save match history")
-    try self.store.save(match)
-    guard let record = try store.fetchRecord(id: match.id) else { return }
-    markRecordForSync(record)
-    self.pendingDeletions.remove(match.id)
-    self.backlog.removePendingDeletion(id: match.id)
-    enqueuePush(for: match.id)
+    let owner = try ensureOwner(operation: "save match history")
+    if let incomingOwner = match.ownerId, UUID(uuidString: incomingOwner) != owner {
+      throw SyncError.wrongOwner
+    }
+    if let existing = try store.fetchRecord(id: match.id) {
+      guard belongsTo(existing, owner: owner) else { throw SyncError.wrongOwner }
+      guard existing.deletedAt == nil else { throw SyncError.deletedMatch }
+      guard existing.recoveryReason == nil else { throw SyncError.recoveryRequired }
+    }
+    var snapshot = match
+    snapshot.ownerId = owner.uuidString
+    try store.save(snapshot)
+    if try store.fetchRecord(id: match.id)?.needsRemoteSync == true {
+      pendingPushes.insert(match.id)
+      scheduleProcessing()
+    }
+    publishSyncStatus()
+  }
+
+  func saveWatchResultIfAbsent(_ match: CompletedMatch) throws -> CompletedMatch? {
+    let owner = try ensureOwner(operation: "receive watch match history")
+    guard match.ownerId.flatMap(UUID.init(uuidString:)) == owner else { throw SyncError.wrongOwner }
+    if let existing = try store.fetchRecord(id: match.id) {
+      guard belongsTo(existing, owner: owner) else { throw SyncError.wrongOwner }
+      guard existing.deletedAt == nil else { return nil }
+      guard let snapshot = SwiftDataMatchHistoryStore.decode(existing.payload) else {
+        throw SyncError.invalidLocalSnapshot
+      }
+      return snapshot
+    }
+    try save(match)
+    return match
   }
 
   func delete(id: UUID) throws {
-    _ = try ensureOwnerUUID(operation: "delete match history")
-    self.pendingPushes.remove(id)
-    clearPushMetadata(for: id)
-    self.pendingDeletions.insert(id)
-    self.backlog.addPendingDeletion(id: id)
-    try self.store.delete(id: id)
-    scheduleProcessingTask()
-    publishSyncStatus()
+    let owner = try ensureOwner(operation: "delete match history")
+    guard let record = try store.fetchRecord(id: id) else { return }
+    guard belongsTo(record, owner: owner) else { throw SyncError.wrongOwner }
+    guard record.recoveryReason == nil else { throw SyncError.recoveryRequired }
+    try markDeleted([record])
   }
 
   func wipeAll() throws {
-    _ = try ensureOwnerUUID(operation: "wipe match history")
-    let records = try store.fetchAllRecords()
-    for record in records {
-      self.pendingPushes.remove(record.id)
-      clearPushMetadata(for: record.id)
-      self.pendingDeletions.insert(record.id)
-      self.backlog.addPendingDeletion(id: record.id)
-    }
-    try self.store.wipeAll()
-    scheduleProcessingTask()
-    publishSyncStatus()
+    let owner = try ensureOwner(operation: "wipe match history")
+    try markDeleted(store.fetchAllRecords().filter { belongsTo($0, owner: owner) && $0.recoveryReason == nil })
   }
 
-  // MARK: - MatchHistorySyncControlling
-
   func requestManualSync() -> Bool {
-    guard (try? ensureOwnerUUID(operation: "sync match history")) != nil else { return false }
-    scheduleProcessingTask()
-    publishSyncStatus()
-    Task { [weak self] in
-      guard let self else { return }
-      do {
-        try await self.flushPendingDeletions()
-        try await self.pushDirtyMatches()
-        if let owner = self.ownerUUID {
-          try await self.pullRemoteUpdates(for: owner)
-        }
-      } catch {
-        self.log.error("Manual match sync failed: \(error.localizedDescription, privacy: .public)")
-      }
+    guard let owner = try? ensureOwner(operation: "sync match history") else { return false }
+    do {
+      try restoreQueue(owner: owner)
+    } catch {
+      log.error("Match sync could not read the local queue: \(error.localizedDescription, privacy: .public)")
+      return false
     }
+    for id in pendingPushes.union(pendingDeletions) {
+      clearRetry(id)
+    }
+    scheduleProcessing()
+    startPulling()
+    publishSyncStatus()
     return true
   }
 }
 
-// MARK: - Identity Handling
-
 extension BackendMatchHistoryRepository {
-  private func handleAuthState(_ state: AuthState) async {
-    switch state {
-    case .signedOut:
-      self.ownerUUID = nil
-      self.remoteCursor = BackendQuery.initialCollectionSyncFloor
-      self.processingTask?.cancel(); self.processingTask = nil
-      self.pullTask?.cancel(); self.pullTask = nil
-      self.pendingPushes.removeAll()
-      self.pendingDeletions.removeAll()
-      self.pushMetadata.removeAll()
-      self.backlog.clearAll()
-      do {
-        try self.store.wipeAllForLogout()
-        self.log.notice("Cleared local match history after sign-out")
-      } catch {
-        self.log.error("Failed to wipe match history on sign-out: \(error.localizedDescription, privacy: .public)")
-      }
-      publishSyncStatus()
-    case let .signedIn(userId, _, _):
-      guard let uuid = UUID(uuidString: userId) else {
-        self.log.error("Match sync received non-UUID Supabase id: \(userId, privacy: .public)")
-        return
-      }
-      self.ownerUUID = uuid
-      self.remoteCursor = BackendQuery.initialCollectionSyncFloor
-      publishSyncStatus()
-      self.scheduleInitialSync()
-    }
+  var recoverySession: MatchRecoverySession? {
+    guard let ownerUUID, ownerUUID == currentOwner else { return nil }
+    return .init(ownerId: ownerUUID, generation: sessionGeneration)
   }
 
-  private func scheduleInitialSync() {
-    scheduleProcessingTask()
-    self.startPeriodicPull()
-    Task { [weak self] in
-      await self?.performInitialSync()
-    }
+  var recoverySessionPublisher: AnyPublisher<MatchRecoverySession?, Never> {
+    recoverySessions.removeDuplicates().eraseToAnyPublisher()
   }
 
-  private func performInitialSync() async {
-    guard let ownerUUID else { return }
-    do {
-      try await flushPendingDeletions()
-      try await pushDirtyMatches()
-      try await pullRemoteUpdates(for: ownerUUID)
-    } catch {
-      self.log.error("Initial match sync failed: \(error.localizedDescription, privacy: .public)")
-    }
+  func recoverySummaries() throws -> [MatchRecoverySummary] {
+    guard let session = recoverySession else { return [] }
+    return try store.fetchRecoveryRecords().filter { belongsTo($0, owner: session.ownerId) }.map { record in
+      let snapshot = try? recoverySnapshot(record, owner: session.ownerId)
+      let reason = record.recoveryReason.flatMap(MatchRecoveryReason.init(rawValue:)) ?? .needsAttention
+      return .init(id: record.id, homeTeam: snapshot?.match.homeTeam ?? record.homeTeam,
+        awayTeam: snapshot?.match.awayTeam ?? record.awayTeam, homeScore: snapshot?.match.homeScore ?? record.homeScore,
+        awayScore: snapshot?.match.awayScore ?? record.awayScore,
+        completedAt: snapshot?.completedAt ?? record.completedAt, eventCount: snapshot?.events.count, reason: reason)
+    }.sorted { $0.completedAt > $1.completedAt }
   }
 
-  private func startPeriodicPull() {
-    self.pullTask?.cancel()
-    guard self.ownerUUID != nil else { return }
-    self.pullTask = Task { [weak self] in
-      guard let self else { return }
-      while !Task.isCancelled {
-        try? await Task.sleep(nanoseconds: UInt64(self.pullInterval * 1_000_000_000))
-        guard !Task.isCancelled, let ownerUUID = self.ownerUUID else { continue }
-        do {
-          try await self.pullRemoteUpdates(for: ownerUUID)
-        } catch {
-          self.log.error("Periodic match pull failed: \(error.localizedDescription, privacy: .public)")
-        }
-      }
+  func recoveryExport(id: UUID, session: MatchRecoverySession) throws -> Data {
+    guard session == recoverySession else { throw SyncError.wrongOwner }
+    guard let record = try store.fetchRecord(id: id), belongsTo(record, owner: session.ownerId),
+          record.recoveryReason != nil else { throw SyncError.invalidLocalSnapshot }
+    var snapshot = try recoverySnapshot(record, owner: session.ownerId)
+    snapshot.ownerId = nil
+    return try SwiftDataMatchHistoryStore.encode(snapshot)
+  }
+
+  private func recoverySnapshot(_ record: CompletedMatchRecord, owner: UUID) throws -> CompletedMatch {
+    guard let snapshot = SwiftDataMatchHistoryStore.decode(record.payload), snapshot.id == record.id,
+          snapshot.ownerId.flatMap(UUID.init(uuidString:)) == owner else {
+      throw SyncError.invalidLocalSnapshot
     }
+    return snapshot
   }
 }
 
-// MARK: - Queue Processing
-
 extension BackendMatchHistoryRepository {
-  fileprivate enum SyncOperation {
-    case push(UUID)
-    case delete(UUID)
+  private var currentOwner: UUID? {
+    authStateProvider.currentUserId.flatMap(UUID.init(uuidString:))
   }
 
-  private func enqueuePush(for matchId: UUID) {
-    self.pendingPushes.insert(matchId)
-    applyOwnerIdentityIfNeeded(for: matchId)
-    ensurePushMetadata(for: matchId, initialDelay: 0)
-    self.scheduleProcessingTask()
+  private func ensureOwner(operation: String) throws -> UUID {
+    refreshOwner()
+    guard let ownerUUID else { throw PersistenceAuthError.signedOut(operation: operation) }
+    return ownerUUID
+  }
+
+  private func belongsTo(_ record: CompletedMatchRecord, owner: UUID) -> Bool {
+    record.ownerId.flatMap(UUID.init(uuidString:)) == owner
+  }
+
+  private func isCurrent(_ owner: UUID, _ generation: UUID) -> Bool {
+    !Task.isCancelled && ownerUUID == owner && currentOwner == owner && sessionGeneration == generation
+  }
+
+  private func refreshOwner() {
+    let owner = currentOwner
+    guard ownerUUID != owner else { return }
+    ownerUUID = owner
+    sessionGeneration = UUID()
+    recoverySessions.send(recoverySession)
+    processingTask?.cancel()
+    processingTask = nil
+    retryTask?.cancel()
+    retryTask = nil
+    pullTask?.cancel()
+    pullTask = nil
+    remoteCursor = BackendQuery.initialCollectionSyncFloor
+    pendingPushes.removeAll()
+    pendingDeletions.removeAll()
+    blockedOperations.removeAll()
+    retryMetadata.removeAll()
+
+    if let owner {
+      retryMetadata = backlog.loadPendingPushMetadata()
+      do {
+        try restoreQueue(owner: owner)
+        scheduleProcessing()
+      } catch {
+        log.error("Match sync could not restore the local queue: \(error.localizedDescription, privacy: .public)")
+      }
+      startPulling()
+    }
     publishSyncStatus()
   }
 
-  private func scheduleProcessingTask() {
-    guard self.processingTask == nil else { return }
-    self.processingTask = Task { [weak self] in
-      guard let self else { return }
-      await self.drainQueues()
-      await MainActor.run { self.processingTask = nil }
-    }
-  }
-
-  private func drainQueues() async {
-    while !Task.isCancelled {
-      guard let operation = await nextOperation() else { break }
-      switch operation {
-      case let .delete(id):
-        await performRemoteDeletion(id: id)
-      case let .push(id):
-        await performRemotePush(id: id)
+  private func startPulling() {
+    pullTask?.cancel()
+    guard let owner = ownerUUID else { return }
+    let generation = sessionGeneration
+    let delay = UInt64(pullInterval * 1_000_000_000)
+    pullTask = Task { [weak self] in
+      while !Task.isCancelled {
+        await self?.runPull(owner: owner, generation: generation)
+        do { try await Task.sleep(nanoseconds: delay) } catch { return }
       }
     }
   }
 
-  private func nextOperation() async -> SyncOperation? {
-    await MainActor.run {
-      if let deletion = pendingDeletions.popFirst() {
-        return .delete(deletion)
-      }
-      guard self.ownerUUID != nil else { return nil }
-      if let push = pendingPushes.popFirst() {
-        return .push(push)
-      }
-      return nil
+  private func runPull(owner: UUID, generation: UUID) async {
+    guard isCurrent(owner, generation) else { return }
+    do {
+      try await pullRemoteUpdates(for: owner, generation: generation)
+    } catch {
+      guard isCurrent(owner, generation) else { return }
+      log.error("Match history pull failed: \(error.localizedDescription, privacy: .public)")
     }
   }
 }
 
 extension BackendMatchHistoryRepository {
-  private func ensurePushMetadata(for matchId: UUID, initialDelay: TimeInterval) {
-    if self.pushMetadata[matchId] != nil { return }
-    let nextAttempt = self.dateProvider().addingTimeInterval(initialDelay)
-    let metadata = MatchSyncPushMetadata(retryCount: 0, nextAttempt: nextAttempt)
-    self.pushMetadata[matchId] = metadata
-    self.backlog.updatePendingPushMetadata(metadata, for: matchId)
+  private func restoreQueue(owner: UUID) throws {
+    let records = try store.fetchAllRecords().filter { belongsTo($0, owner: owner) }
+    pendingPushes = Set(records.filter {
+      $0.deletedAt == nil && $0.needsRemoteSync && $0.recoveryReason == nil
+    }.map(\.id))
+    pendingDeletions = Set(records.filter { $0.deletedAt != nil && $0.needsRemoteDeletion == true }.map(\.id))
+    for stale in Set(retryMetadata.keys).subtracting(pendingPushes.union(pendingDeletions)) {
+      clearRetry(stale)
+    }
   }
 
-  private func scheduleRetry(for matchId: UUID) {
-    let previousCount = self.pushMetadata[matchId]?.retryCount ?? 0
-    let nextRetry = min(previousCount + 1, 10)
-    let exponent = max(nextRetry - 1, 0)
-    let backoff = min(maxBackoff, initialBackoff * pow(2, Double(exponent)))
-    let metadata = MatchSyncPushMetadata(
-      retryCount: nextRetry,
-      nextAttempt: dateProvider().addingTimeInterval(backoff))
-    self.pushMetadata[matchId] = metadata
-    self.backlog.updatePendingPushMetadata(metadata, for: matchId)
-    self.log
-      .info(
-        "Supabase match push retry scheduled id=\(matchId.uuidString, privacy: .public) attempt=\(nextRetry) delay=\(backoff, privacy: .public)s")
-    self.publishSyncStatus()
+  private func markDeleted(_ records: [CompletedMatchRecord]) throws {
+    let active = records.filter { $0.deletedAt == nil }
+    guard !active.isEmpty else { return }
+    let now = dateProvider()
+    for record in active {
+      markTombstone(record, deletedAt: now, preservePayload: false)
+      record.needsRemoteDeletion = true
+    }
+    try commitLocalState()
+    for record in active {
+      pendingPushes.remove(record.id)
+      clearRetry(record.id)
+      if record.needsRemoteDeletion == true { pendingDeletions.insert(record.id) }
+    }
+    scheduleProcessing()
+    NotificationCenter.default.post(name: .matchHistoryDidChange, object: nil)
+    publishSyncStatus()
   }
 
-  private func clearPushMetadata(for matchId: UUID) {
-    self.pushMetadata.removeValue(forKey: matchId)
-    self.backlog.removePendingPushMetadata(for: matchId)
-    self.publishSyncStatus()
+  private func markTombstone(_ record: CompletedMatchRecord, deletedAt: Date, preservePayload: Bool) {
+    record.deletedAt = deletedAt
+    record.needsRemoteSync = false
+    record.pendingUpload = nil
+    record.recoveryReason = preservePayload ? MatchRecoveryReason.removedOnline.rawValue : nil
+    record.completedAt = deletedAt
+    record.homeTeam = ""
+    record.awayTeam = ""
+    record.homeScore = 0
+    record.awayScore = 0
+    record.homeTeamId = nil
+    record.awayTeamId = nil
+    record.competitionId = nil
+    record.competitionName = nil
+    record.venueId = nil
+    record.venueName = nil
+    record.sourceDeviceId = nil
+    if !preservePayload { record.payload = Data() }
+  }
+
+  private func scheduleProcessing() {
+    retryTask?.cancel()
+    retryTask = nil
+    guard processingTask == nil, let owner = ownerUUID else { return }
+    let generation = sessionGeneration
+    processingTask = Task { [weak self] in
+      await self?.drainQueue(owner: owner, generation: generation)
+    }
+  }
+
+  private func drainQueue(owner: UUID, generation: UUID) async {
+    defer {
+      if sessionGeneration == generation {
+        processingTask = nil
+        if isCurrent(owner, generation) { scheduleNextRetry() }
+      }
+    }
+
+    while isCurrent(owner, generation) {
+      let now = dateProvider()
+      let ready: (UUID) -> Bool = { id in
+        !self.blockedOperations.contains(id) && (self.retryMetadata[id]?.nextAttempt ?? now) <= now
+      }
+      if let id = pendingDeletions.first(where: ready) {
+        pendingDeletions.remove(id)
+        await processDeletion(id, owner: owner, generation: generation)
+      } else if let id = pendingPushes.first(where: ready) {
+        pendingPushes.remove(id)
+        await processUpload(id, owner: owner, generation: generation)
+      } else {
+        break
+      }
+    }
+    publishSyncStatus()
+  }
+
+  private func scheduleNextRetry() {
+    let queued = pendingPushes.union(pendingDeletions).subtracting(blockedOperations)
+    guard let next = queued.compactMap({ retryMetadata[$0]?.nextAttempt }).min() else { return }
+    let delay = UInt64(max(0, next.timeIntervalSince(dateProvider())) * 1_000_000_000)
+    retryTask = Task { [weak self] in
+      do { try await Task.sleep(nanoseconds: delay) } catch { return }
+      self?.scheduleProcessing()
+    }
+  }
+
+  private func clearRetry(_ id: UUID) {
+    blockedOperations.remove(id)
+    retryMetadata.removeValue(forKey: id)
+    backlog.removePendingPushMetadata(for: id)
+  }
+
+  private func queueRetry(_ id: UUID, deletion: Bool, error: Error) {
+    if deletion { pendingDeletions.insert(id) } else { pendingPushes.insert(id) }
+    let previous = retryMetadata[id]?.retryCount ?? 0
+    let attempt = min(previous + 1, 10)
+    let delay = min(maxBackoff, initialBackoff * pow(2, Double(attempt - 1)))
+    let metadata = MatchSyncPushMetadata(retryCount: attempt, nextAttempt: dateProvider().addingTimeInterval(delay))
+    retryMetadata[id] = metadata
+    backlog.updatePendingPushMetadata(metadata, for: id)
+    log.error("Match sync attempt failed: \(error.localizedDescription, privacy: .public)")
   }
 
   private func publishSyncStatus() {
     var info: [String: Any] = [
       "component": "match_history",
       "pendingPushes": pendingPushes.count,
-      "pendingDeletions": self.pendingDeletions.count,
-      "signedIn": self.ownerUUID != nil,
-      "timestamp": self.dateProvider(),
+      "pendingDeletions": pendingDeletions.count,
+      "signedIn": ownerUUID != nil,
+      "timestamp": dateProvider(),
     ]
-    if let nextRetry = pushMetadata.values.map(\.nextAttempt).min() {
-      info["nextRetry"] = nextRetry
+    if let next = retryMetadata.filter({ !blockedOperations.contains($0.key) }).values.map(\.nextAttempt).min() {
+      info["nextRetry"] = next
     }
-    NotificationCenter.default.post(name: .syncStatusUpdate, object: nil, userInfo: info)
+    diagnosticsNotifications.post(name: .syncStatusUpdate, object: nil, userInfo: info)
+  }
+
+  private func commitLocalState() throws {
+    do {
+      try store.context.save()
+    } catch {
+      store.context.rollback()
+      throw error
+    }
   }
 }
 
-// MARK: - Remote Operations
-
 extension BackendMatchHistoryRepository {
-  private func flushPendingDeletions() async throws {
-    while let deletionId = pendingDeletions.popFirst() {
-      await self.performRemoteDeletion(id: deletionId)
-      try await Task.sleep(nanoseconds: 10_000_000)
-    }
-  }
-
-  private func performRemoteDeletion(id: UUID) async {
+  private func processUpload(_ id: UUID, owner: UUID, generation: UUID) async {
     do {
-      try await self.api.deleteMatch(id: id)
-      self.backlog.removePendingDeletion(id: id)
+      guard let record = try store.fetchRecord(id: id), belongsTo(record, owner: owner),
+            record.deletedAt == nil, record.needsRemoteSync, record.recoveryReason == nil else { return }
+      let upload = try prepareUpload(record, owner: owner)
+      try await sendUpload(upload, record: record, owner: owner, generation: generation)
     } catch {
-      self.pendingDeletions.insert(id)
-      self.log
-        .error(
-          "Supabase match delete failed id=\(id.uuidString, privacy: .public) error=\(error.localizedDescription, privacy: .public)")
-      reportMatchSyncFailure(error, context: .delete, matchId: id)
-      try? await Task.sleep(nanoseconds: 1_000_000_000)
-    }
-    self.publishSyncStatus()
-  }
-
-  private func pushDirtyMatches() async throws {
-    guard self.ownerUUID != nil else { return }
-    let records = try store.fetchAllRecords().filter(\.needsRemoteSync)
-    guard records.isEmpty == false else { return }
-    for record in records {
-      self.pendingPushes.insert(record.id)
-      applyOwnerIdentityIfNeeded(for: record.id)
-      self.ensurePushMetadata(for: record.id, initialDelay: 0)
-    }
-    self.scheduleProcessingTask()
-    self.publishSyncStatus()
-  }
-
-  private func performRemotePush(id: UUID) async {
-    self.ensurePushMetadata(for: id, initialDelay: 0)
-
-    if let metadata = pushMetadata[id] {
-      let now = self.dateProvider()
-      if metadata.nextAttempt > now {
-        let delay = metadata.nextAttempt.timeIntervalSince(now)
-        let clampedDelay = min(delay, maxBackoff)
-        let nanoseconds = UInt64(max(clampedDelay, 0) * 1_000_000_000)
-        if nanoseconds > 0 {
-          try? await Task.sleep(nanoseconds: nanoseconds)
+      guard isCurrent(owner, generation) else { return }
+      // A delete may have been saved while the acknowledgement was in flight.
+      if let record = try? store.fetchRecord(id: id), belongsTo(record, owner: owner) {
+        if record.deletedAt != nil {
+          if record.needsRemoteDeletion == true { pendingDeletions.insert(id) }
+          return
+        }
+        if let failure = error as? BackendAPIError, case .validation(message: "match_deleted", details: _) = failure {
+          markTombstone(record, deletedAt: dateProvider(), preservePayload: true)
+          record.needsRemoteDeletion = false
+          do {
+            try commitLocalState()
+            clearRetry(id)
+            reportMatchSyncFailure(SyncError.deletedMatch, operation: "ingest (unsent result retained)", matchId: id)
+            NotificationCenter.default.post(name: .matchHistoryDidChange, object: nil)
+            return
+          } catch {
+            queueRetry(id, deletion: false, error: error)
+            return
+          }
+        }
+        if let failure = error as? BackendAPIError, case let .validation(message, _) = failure,
+           let reason = durableRecoveryReason(for: message) {
+          record.recoveryReason = reason.rawValue
+          do {
+            try commitLocalState()
+            // A second local save may have queued this match while the first
+            // request was in flight. Leave both the draft and receipt intact.
+            pendingPushes.remove(id)
+            clearRetry(id)
+            let error: SyncError = reason == .newerOnlineResult ? .newerRemoteVersion : .inconsistentUpload
+            reportMatchSyncFailure(error, operation: "ingest", matchId: id)
+            NotificationCenter.default.post(name: .matchHistoryDidChange, object: nil)
+            return
+          } catch {
+            queueRetry(id, deletion: false, error: error)
+            return
+          }
         }
       }
-    }
-
-    guard let ownerUUID else {
-      self.scheduleRetry(for: id)
-      self.pendingPushes.insert(id)
-      return
-    }
-
-    guard let record = try? store.fetchRecord(id: id),
-          let snapshot = SwiftDataMatchHistoryStore.decode(record.payload)
-    else {
-      self.clearPushMetadata(for: id)
-      return
-    }
-
-    guard let request = makeMatchBundleRequest(for: record, snapshot: snapshot, ownerUUID: ownerUUID) else {
-      self.scheduleRetry(for: id)
-      self.pendingPushes.insert(id)
-      return
-    }
-
-    do {
-      let result = try await api.ingestMatchBundle(request)
-      record.needsRemoteSync = false
-      record.remoteUpdatedAt = result.updatedAt
-      record.lastSyncedAt = self.dateProvider()
-      record.ownerId = ownerUUID.uuidString
-      if record.sourceDeviceId == nil {
-        record.sourceDeviceId = self.deviceIdProvider()
+      queueRetry(id, deletion: false, error: error)
+      if let error = error as? BackendAPIError, case let .validation(message, _) = error,
+         message != "idempotency_in_progress" {
+        blockedOperations.insert(id)
+        reportMatchSyncFailure(error, operation: "ingest", matchId: id)
+      } else if error is SyncError || error is DecodingError {
+        blockedOperations.insert(id)
+        reportMatchSyncFailure(error, operation: "prepare upload", matchId: id)
       }
-      try self.store.context.save()
-      NotificationCenter.default.post(name: .matchHistoryDidChange, object: nil)
-      self.clearPushMetadata(for: id)
-    } catch {
-      self.scheduleRetry(for: id)
-      self.pendingPushes.insert(id)
-      self.log
-        .error(
-          "Supabase match push failed id=\(id.uuidString, privacy: .public) error=\(error.localizedDescription, privacy: .public)")
-      reportMatchSyncFailure(error, context: .push, matchId: id)
     }
   }
 
-  private func pullRemoteUpdates(for ownerUUID: UUID) async throws {
-    #if DEBUG
-    self.log.debug("Match history pull started for owner=\(ownerUUID.uuidString, privacy: .public)")
-    #endif
+  private func durableRecoveryReason(for message: String?) -> MatchRecoveryReason? {
+    switch message {
+    case "match_version_conflict": .newerOnlineResult
+    case "idempotency_conflict": .receiptMismatch
+    default: nil
+    }
+  }
+
+  private func prepareUpload(_ record: CompletedMatchRecord, owner: UUID) throws -> MatchRemoteContract.PendingUpload {
+    if let pending = record.pendingUpload {
+      return try SwiftDataMatchHistoryStore.decoder().decode(MatchRemoteContract.PendingUpload.self, from: pending)
+    }
+    guard let snapshot = SwiftDataMatchHistoryStore.decode(record.payload) else {
+      throw SyncError.invalidLocalSnapshot
+    }
+    if record.sourceDeviceId == nil { record.sourceDeviceId = deviceIdProvider() }
+    let upload = MatchRemoteContract.PendingUpload(
+      id: UUID(),
+      request: makeMatchBundleRequest(for: record, snapshot: snapshot, ownerUUID: owner),
+      snapshotDigest: Data(SHA256.hash(data: record.payload)))
+    record.pendingUpload = try SwiftDataMatchHistoryStore.encoder().encode(upload)
+    try commitLocalState()
+    return upload
+  }
+
+  private func sendUpload(
+    _ upload: MatchRemoteContract.PendingUpload,
+    record: CompletedMatchRecord,
+    owner: UUID,
+    generation: UUID
+  ) async throws {
+    guard isCurrent(owner, generation), upload.request.match.ownerId == owner,
+          upload.request.match.id == record.id else { throw SyncError.wrongOwner }
+    let result = try await api.ingestMatchBundle(upload)
+    guard isCurrent(owner, generation) else { return }
+    guard result.matchId == record.id else { throw BackendAPIError.invalidResponse }
+
+    // A local or remote tombstone committed while this request was in flight.
+    guard record.deletedAt == nil else { return }
+    record.remoteUpdatedAt = result.updatedAt
+    record.lastSyncedAt = dateProvider()
+    record.pendingUpload = nil
+    record.needsRemoteSync = upload.snapshotDigest != Data(SHA256.hash(data: record.payload))
+    try commitLocalState()
+    clearRetry(record.id)
+    if record.needsRemoteSync { pendingPushes.insert(record.id) }
+    NotificationCenter.default.post(name: .matchHistoryDidChange, object: nil)
+  }
+
+  private func processDeletion(_ id: UUID, owner: UUID, generation: UUID) async {
+    do {
+      guard let record = try store.fetchRecord(id: id), belongsTo(record, owner: owner),
+            record.deletedAt != nil, record.needsRemoteDeletion == true else { return }
+      guard isCurrent(owner, generation) else { return }
+      try await api.deleteMatch(id: id)
+      guard isCurrent(owner, generation) else { return }
+      record.needsRemoteDeletion = false
+      try commitLocalState()
+      clearRetry(id)
+    } catch {
+      guard isCurrent(owner, generation) else { return }
+      queueRetry(id, deletion: true, error: error)
+    }
+  }
+
+  private func pullRemoteUpdates(for ownerUUID: UUID, generation: UUID) async throws {
     let remoteBundles = try await api.fetchMatchBundles(
       ownerId: ownerUUID,
       updatedAfter: BackendQuery.collectionPullCursor(from: self.remoteCursor))
-    #if DEBUG
-    self.log.debug("Fetched \(remoteBundles.count) remote bundles")
-    #endif
-    guard remoteBundles.isEmpty == false else { return }
+    guard isCurrent(ownerUUID, generation), !remoteBundles.isEmpty else { return }
+    guard remoteBundles.allSatisfy({ $0.match.ownerId == ownerUUID }) else { throw SyncError.wrongOwner }
 
-    var didChange = false
-    for bundle in remoteBundles {
-      if self.pendingDeletions.contains(bundle.match.id) {
-        continue
+    var changed: [UUID] = []
+    var retainedConflicts: [UUID] = []
+    do {
+      for bundle in remoteBundles {
+        let remote = bundle.match
+        let existing = try store.fetchRecord(id: remote.id)
+        if let existing, !belongsTo(existing, owner: ownerUUID) { continue }
+        if let deletedAt = remote.deletedAt {
+          guard BackendQuery.shouldApplyCollectionRow(
+            updatedAt: remote.updatedAt, over: existing?.remoteUpdatedAt) else { continue }
+          if let existing {
+            if existing.needsRemoteSync { retainedConflicts.append(remote.id) }
+            let preservePayload = existing.needsRemoteSync || (existing.deletedAt != nil && !existing.payload.isEmpty)
+            markTombstone(existing, deletedAt: deletedAt, preservePayload: preservePayload)
+            existing.remoteUpdatedAt = remote.updatedAt
+            existing.needsRemoteDeletion = false
+          } else {
+            let tombstone = CompletedMatchRecord(
+              id: remote.id, completedAt: deletedAt, ownerId: ownerUUID.uuidString,
+              homeTeam: "", awayTeam: "", homeScore: 0, awayScore: 0,
+              payload: Data(), remoteUpdatedAt: remote.updatedAt)
+            tombstone.deletedAt = deletedAt
+            store.context.insert(tombstone)
+          }
+        } else if let record = existing {
+          guard record.deletedAt == nil, BackendQuery.shouldApplyCollectionRow(
+            updatedAt: remote.updatedAt, over: record.remoteUpdatedAt,
+            localNeedsRemoteSync: record.needsRemoteSync) else { continue }
+          record.payload = try SwiftDataMatchHistoryStore.encode(makeCompletedMatch(from: bundle))
+          record.completedAt = remote.completedAt
+          record.homeTeam = remote.homeTeamName
+          record.awayTeam = remote.awayTeamName
+          record.homeScore = remote.homeScore
+          record.awayScore = remote.awayScore
+          record.homeTeamId = remote.homeTeamId
+          record.awayTeamId = remote.awayTeamId
+          record.competitionId = remote.competitionId
+          record.competitionName = remote.competitionName
+          record.venueId = remote.venueId
+          record.venueName = remote.venueName
+          record.remoteUpdatedAt = remote.updatedAt
+          record.lastSyncedAt = dateProvider()
+          record.sourceDeviceId = remote.sourceDeviceId ?? record.sourceDeviceId
+        } else {
+          store.context.insert(try createRemoteRecord(bundle))
+        }
+        changed.append(remote.id)
       }
-      if bundle.match.deletedAt != nil {
-        if let existing = try store.fetchRecord(id: bundle.match.id),
-           BackendQuery.shouldApplyCollectionRow(
-             updatedAt: bundle.match.updatedAt,
-             over: existing.remoteUpdatedAt,
-             localNeedsRemoteSync: existing.needsRemoteSync)
-        {
-          try store.delete(id: bundle.match.id)
-          self.pendingPushes.remove(bundle.match.id)
-          self.clearPushMetadata(for: bundle.match.id)
-          didChange = true
-        }
-        continue
-      }
-      if let record = try store.fetchRecord(id: bundle.match.id) {
-        if !BackendQuery.shouldApplyCollectionRow(
-          updatedAt: bundle.match.updatedAt,
-          over: record.remoteUpdatedAt,
-          localNeedsRemoteSync: record.needsRemoteSync)
-        {
-          continue
-        }
-        if let merged = try merge(remote: bundle, into: record) {
-          record.payload = merged
-          record.completedAt = bundle.match.completedAt
-          record.ownerId = bundle.match.ownerId.uuidString
-          record.homeTeam = bundle.match.homeTeamName
-          record.awayTeam = bundle.match.awayTeamName
-          record.homeScore = bundle.match.homeScore
-          record.awayScore = bundle.match.awayScore
-          record.homeTeamId = bundle.match.homeTeamId
-          record.awayTeamId = bundle.match.awayTeamId
-          record.competitionId = bundle.match.competitionId
-          record.competitionName = bundle.match.competitionName
-          record.venueId = bundle.match.venueId
-          record.venueName = bundle.match.venueName
-          record.needsRemoteSync = false
-          record.remoteUpdatedAt = bundle.match.updatedAt
-          record.lastSyncedAt = self.dateProvider()
-          record.sourceDeviceId = bundle.match.sourceDeviceId ?? record.sourceDeviceId
-          self.clearPushMetadata(for: bundle.match.id)
-          didChange = true
-        }
-      } else {
-        if let record = try insertRemote(bundle, ownerUUID: ownerUUID) {
-          self.store.context.insert(record)
-          self.clearPushMetadata(for: bundle.match.id)
-          didChange = true
-        }
-      }
+      if !changed.isEmpty { try store.context.save() }
+    } catch {
+      store.context.rollback()
+      throw error
     }
 
-    if didChange {
-      try self.store.context.save()
+    if !changed.isEmpty {
+      for id in changed {
+        pendingPushes.remove(id)
+        pendingDeletions.remove(id)
+        clearRetry(id)
+      }
+      for id in retainedConflicts {
+        reportMatchSyncFailure(SyncError.deletedMatch, operation: "pull (unsent result retained)", matchId: id)
+      }
       NotificationCenter.default.post(name: .matchHistoryDidChange, object: nil)
-      #if DEBUG
-      self.log
-        .debug(
-          "Match history sync complete: \(remoteBundles.count) bundles processed, posting .matchHistoryDidChange notification")
-      #endif
     }
 
     if let maxDate = remoteBundles.map(\.match.updatedAt).max() {
@@ -498,110 +627,27 @@ extension BackendMatchHistoryRepository {
 // MARK: - Helpers
 
 extension BackendMatchHistoryRepository {
-  fileprivate enum MatchSyncFailureContext { case push, delete }
-
-  private func reportMatchSyncFailure(_ error: Error, context: MatchSyncFailureContext, matchId: UUID) {
-    let description = String(describing: error)
-    let message: String
-    let breadcrumb: String
-
-    if self.isMissingIngestFunctionError(error) {
-      message = "matches-ingest edge function missing (404)"
-      breadcrumb = "match_history.ingest.404"
-    } else {
-      let phase = context == .push ? "ingest" : "delete"
-      message = "Supabase match \(phase) failed: \(description)"
-      breadcrumb = "match_history.\(phase)"
-    }
-
-    NotificationCenter.default.post(
+  private func reportMatchSyncFailure(_ error: Error, operation: String, matchId: UUID) {
+    diagnosticsNotifications.post(
       name: .syncNonrecoverableError,
       object: nil,
       userInfo: [
-        "error": "\(message) [match_id=\(matchId.uuidString)]",
-        "context": breadcrumb,
+        "error": "Match \(operation) failed: \(error.localizedDescription) [match_id=\(matchId.uuidString)]",
+        "context": "match_history.sync",
       ])
-  }
-
-  private func isMissingIngestFunctionError(_ error: Error) -> Bool {
-    let description = String(describing: error).lowercased()
-    if description.contains("matches-ingest") {
-      if description.contains("404") || description.contains("not found") {
-        return true
-      }
-    }
-    let nsError = error as NSError
-    if nsError.domain == NSURLErrorDomain, nsError.code == NSURLErrorResourceUnavailable {
-      return true
-    }
-    if nsError.code == 404 { return true }
-    return false
-  }
-
-  private func restoreStateFromStore() {
-    do {
-      let records = try store.fetchAllRecords()
-      self.pendingPushes = Set(records.filter(\.needsRemoteSync).map(\.id))
-      // Per-record acknowledgements do not prove that a complete remote
-      // collection page was consumed. Start every repository lifetime with a
-      // full pull; only a completed collection response may advance this cursor.
-      self.remoteCursor = BackendQuery.initialCollectionSyncFloor
-      let validIds = self.pendingPushes
-      let staleIds = Set(pushMetadata.keys).subtracting(validIds)
-      for stale in staleIds {
-        self.clearPushMetadata(for: stale)
-      }
-      for id in validIds {
-        self.ensurePushMetadata(for: id, initialDelay: 0)
-      }
-      self.publishSyncStatus()
-    } catch {
-      self.log.error("Failed to restore match sync state: \(error.localizedDescription, privacy: .public)")
-    }
-  }
-
-  private func markRecordForSync(_ record: CompletedMatchRecord) {
-    record.needsRemoteSync = true
-    if record.ownerId == nil, let ownerUUID {
-      record.ownerId = ownerUUID.uuidString
-    }
-    if record.sourceDeviceId == nil {
-      record.sourceDeviceId = self.deviceIdProvider()
-    }
-    try? self.store.context.save()
-  }
-
-  private func ensureOwnerUUID(operation: String) throws -> UUID {
-    if let ownerUUID {
-      return ownerUUID
-    }
-    if let userId = authStateProvider.currentUserId, let resolved = UUID(uuidString: userId) {
-      ownerUUID = resolved
-      return resolved
-    }
-    throw PersistenceAuthError.signedOut(operation: operation)
-  }
-
-  private func applyOwnerIdentityIfNeeded(for matchId: UUID) {
-    guard let ownerUUID else { return }
-    guard let record = try? store.fetchRecord(id: matchId) else { return }
-    if record.ownerId != ownerUUID.uuidString {
-      record.ownerId = ownerUUID.uuidString
-      try? self.store.context.save()
-    }
   }
 
   private func makeMatchBundleRequest(
     for record: CompletedMatchRecord,
     snapshot: CompletedMatch,
-    ownerUUID: UUID) -> MatchRemoteContract.MatchBundleRequest?
+    ownerUUID: UUID) -> MatchRemoteContract.MatchBundleRequest
   {
     let match = snapshot.match
     let matchPayload = MatchRemoteContract.MatchBundleRequest.MatchPayload(
       id: snapshot.id,
       ownerId: ownerUUID,
       status: "completed",
-      scheduledMatchId: nil,
+      scheduledMatchId: match.scheduledMatchId,
       startedAt: match.startTime,
       completedAt: snapshot.completedAt,
       durationSeconds: Int(match.duration.rounded()),
@@ -623,16 +669,14 @@ extension BackendMatchHistoryRepository {
       homeScore: match.homeScore,
       awayScore: match.awayScore,
       finalScore: self.makeFinalScorePayload(from: match),
-      sourceDeviceId: record.sourceDeviceId ?? self.deviceIdProvider())
+      sourceDeviceId: record.sourceDeviceId)
 
     let periodSummaries = self.makePeriodSummaries(
       for: match,
-      events: snapshot.events,
-      finalHome: match.homeScore,
-      finalAway: match.awayScore)
+      events: snapshot.events)
     let periods = periodSummaries.map { summary in
       MatchRemoteContract.MatchBundleRequest.PeriodPayload(
-        id: UUID(),
+        id: periodID(matchID: snapshot.id, index: summary.index),
         matchId: snapshot.id,
         index: summary.index,
         regulationSeconds: summary.regulationSeconds,
@@ -670,7 +714,19 @@ extension BackendMatchHistoryRepository {
       match: matchPayload,
       periods: periods,
       events: events,
-      metrics: metrics)
+      metrics: metrics,
+      baseUpdatedAt: record.remoteUpdatedAt.map(Self.versionFormatter.string(from:)))
+  }
+
+  private func periodID(matchID: UUID, index: Int) -> UUID {
+    let key = "refwatch:match-period:\(matchID.uuidString):\(index)"
+    var bytes = Array(SHA256.hash(data: Data(key.utf8)).prefix(16))
+    bytes[6] = (bytes[6] & 0x0F) | 0x80
+    bytes[8] = (bytes[8] & 0x3F) | 0x80
+    return UUID(uuid: (
+      bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+      bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]
+    ))
   }
 
   private func makeMetricsPayload(
@@ -730,9 +786,7 @@ extension BackendMatchHistoryRepository {
 
   private func makePeriodSummaries(
     for match: Match,
-    events: [MatchEventRecord],
-    finalHome: Int,
-    finalAway: Int) -> [PeriodSummary]
+    events: [MatchEventRecord]) -> [PeriodSummary]
   {
     let indices = periodIndices(from: events, match: match)
     var summaries: [PeriodSummary] = []
@@ -773,13 +827,10 @@ extension BackendMatchHistoryRepository {
     return (home, away)
   }
 
-  private func insertRemote(
-    _ bundle: MatchRemoteContract.RemoteMatchBundle,
-    ownerUUID: UUID) throws -> CompletedMatchRecord?
-  {
-    guard let snapshot = makeCompletedMatch(from: bundle) else { return nil }
+  private func createRemoteRecord(_ bundle: MatchRemoteContract.RemoteMatchBundle) throws -> CompletedMatchRecord {
+    let snapshot = makeCompletedMatch(from: bundle)
     let payload = try SwiftDataMatchHistoryStore.encode(snapshot)
-    let record = CompletedMatchRecord(
+    return CompletedMatchRecord(
       id: snapshot.id,
       completedAt: snapshot.completedAt,
       ownerId: snapshot.ownerId,
@@ -798,24 +849,17 @@ extension BackendMatchHistoryRepository {
       needsRemoteSync: false,
       lastSyncedAt: self.dateProvider(),
       sourceDeviceId: bundle.match.sourceDeviceId)
-    return record
   }
 
-  private func merge(
-    remote bundle: MatchRemoteContract.RemoteMatchBundle,
-    into record: CompletedMatchRecord) throws -> Data?
-  {
-    guard let snapshot = makeCompletedMatch(from: bundle) else { return nil }
-    return try SwiftDataMatchHistoryStore.encode(snapshot)
-  }
-
-  private func makeCompletedMatch(from bundle: MatchRemoteContract.RemoteMatchBundle) -> CompletedMatch? {
+  private func makeCompletedMatch(from bundle: MatchRemoteContract.RemoteMatchBundle) -> CompletedMatch {
     let remote = bundle.match
     var match = Match(
       id: remote.id,
+      scheduledMatchId: remote.scheduledMatchId,
       homeTeam: remote.homeTeamName,
       awayTeam: remote.awayTeamName,
-      duration: remote.regulationMinutes.map { TimeInterval($0 * 60) } ?? 90 * 60,
+      duration: remote.durationSeconds.map { TimeInterval($0) }
+        ?? remote.regulationMinutes.map { TimeInterval($0 * 60) } ?? 90 * 60,
       numberOfPeriods: max(1, remote.numberOfPeriods),
       halfTimeLength: remote.halfTimeMinutes.map { TimeInterval($0 * 60) } ?? 15 * 60,
       extraTimeHalfLength: remote.extraTimeHalfMinutes.map { TimeInterval($0 * 60) } ?? 0,
@@ -869,8 +913,8 @@ extension BackendMatchHistoryRepository {
         period: remote.periodIndex,
         eventType: payload.eventType,
         team: remote.teamSide.flatMap(domainTeamSide) ?? payload.team,
-        teamId: remote.teamId ?? payload.teamId,
-        teamMemberId: remote.teamMemberId ?? payload.teamMemberId,
+        teamId: remote.teamId,
+        teamMemberId: remote.teamMemberId,
         details: payload.details)
     }
 

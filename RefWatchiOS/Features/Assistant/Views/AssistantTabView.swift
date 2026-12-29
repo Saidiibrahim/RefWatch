@@ -10,7 +10,7 @@ import UIKit
 import SwiftUI
 
 struct AssistantTabView: View {
-  @EnvironmentObject private var authController: ClerkAuthController
+  @EnvironmentObject private var authController: WorkOSAuthController
   @State private var usingStub = false
   @State private var selectedPhotoItem: PhotosPickerItem?
   @State private var selectedPhotoLoadID = 0
@@ -401,6 +401,6 @@ private struct PressBounceStyle: ButtonStyle {
 #if DEBUG
 #Preview {
   AssistantTabView()
-    .environmentObject(ClerkAuthController.previewSignedIn())
+    .environmentObject(WorkOSAuthController.previewSignedIn())
 }
 #endif

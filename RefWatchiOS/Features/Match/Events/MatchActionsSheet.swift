@@ -13,7 +13,8 @@ struct MatchActionsSheet: View {
   var onRecordGoal: (() -> Void)?
   var onRecordCard: (() -> Void)?
   var onRecordSubstitution: (() -> Void)?
-  var onStartNextPeriod: (() -> Void)?
+  var pendingKickoffTitle: String?
+  var onOpenPendingKickoff: (() -> Void)?
   var onEndPeriod: (() -> Void)?
   var onFinishMatch: (() -> Void)?
 
@@ -21,7 +22,6 @@ struct MatchActionsSheet: View {
   @State private var showCardFlow = false
   @State private var showSubFlow = false
   @State private var showEndPeriodConfirm = false
-  @State private var showAdvanceConfirm = false
   @State private var showFullTime = false
   @State private var showResetConfirm = false
   @State private var showAbandonConfirm = false
@@ -63,14 +63,19 @@ struct MatchActionsSheet: View {
         }
 
         Section("Period") {
-          if self.matchViewModel.isMatchInProgress {
-            Button {
-              self.matchViewModel.pauseMatch()
-            } label: { Label("Pause Timer", systemImage: "pause.circle") }
-          } else if !self.matchViewModel.isFullTime {
-            Button {
-              self.matchViewModel.resumeMatch()
-            } label: { Label("Resume Timer", systemImage: "play.circle") }
+          if self.matchViewModel.isMatchInProgress,
+             self.matchViewModel.pendingPeriodBoundaryDecision == nil {
+            if self.matchViewModel.isPaused {
+              Button {
+                self.matchViewModel.resumeMatch()
+                self.dismiss()
+              } label: { Label("Resume Timer", systemImage: "play.circle") }
+            } else {
+              Button {
+                self.matchViewModel.pauseMatch()
+                self.dismiss()
+              } label: { Label("Pause Timer", systemImage: "pause.circle") }
+            }
           }
           periodButtons
         }
@@ -115,12 +120,6 @@ struct MatchActionsSheet: View {
         titleVisibility: .hidden,
         actions: self.endPeriodConfirmationActions,
         message: self.endPeriodConfirmationMessage)
-      .confirmationDialog(
-        "",
-        isPresented: self.$showAdvanceConfirm,
-        titleVisibility: .hidden,
-        actions: self.advanceConfirmationActions,
-        message: self.advanceConfirmationMessage)
       .alert(
         "Reset Match",
         isPresented: self.$showResetConfirm,
@@ -139,15 +138,11 @@ extension MatchActionsSheet {
   @ViewBuilder
   private func endPeriodConfirmationActions() -> some View {
     Button("Yes") {
-      let isFinalReg = self.isFinalRegulationEnd
+      guard self.canEndPeriod else { return }
       if let onEndPeriod {
         onEndPeriod()
-        self.dismiss()
       } else {
         self.matchViewModel.endCurrentPeriod()
-      }
-      if isFinalReg {
-        // When this ends the match in regulation, the timer will present Full Time
       }
     }
     Button("No", role: .cancel) {}
@@ -155,18 +150,6 @@ extension MatchActionsSheet {
 
   private func endPeriodConfirmationMessage() -> some View {
     Text(self.endPeriodConfirmationText)
-  }
-
-  @ViewBuilder
-  private func advanceConfirmationActions() -> some View {
-    Button("Yes") {
-      self.matchViewModel.startNextPeriod()
-    }
-    Button("No", role: .cancel) {}
-  }
-
-  private func advanceConfirmationMessage() -> some View {
-    Text("Start next period now?")
   }
 
   @ViewBuilder
@@ -195,37 +178,28 @@ extension MatchActionsSheet {
     Text("This will end the match immediately and record it as abandoned.")
   }
 
-  private var isFinalRegulationEnd: Bool {
-    guard let match = self.matchViewModel.currentMatch else { return false }
-    return self.matchViewModel.currentPeriod == match.numberOfPeriods && match.hasExtraTime == false
-  }
-
   private var endPeriodConfirmationText: String {
-    if self.isFinalRegulationEnd {
+    if self.matchViewModel.currentPeriodEndsMatch {
       return "Are you sure you want to 'End Match'?"
     }
     return "Are you sure you want to 'End Half'?"
   }
 
+  private var canEndPeriod: Bool {
+    !self.matchViewModel.isFinalSavePending
+      && (self.matchViewModel.isMatchInProgress || self.matchViewModel.pendingPeriodBoundaryDecision != nil)
+  }
+
   @ViewBuilder
   private var periodButtons: some View {
-    if self.matchViewModel.isMatchInProgress {
+    if self.canEndPeriod {
       Button(role: .destructive) {
         self.showEndPeriodConfirm = true
       } label: { Label("End Current Period", systemImage: "stop.circle") }
-    } else if self.matchViewModel.waitingForHalfTimeStart
-      || self.matchViewModel.waitingForSecondHalfStart
-      || self.matchViewModel.waitingForET1Start
-      || self.matchViewModel.waitingForET2Start
-    {
-      Button {
-        if let onStartNextPeriod {
-          onStartNextPeriod()
-          self.dismiss()
-        } else {
-          self.showAdvanceConfirm = true
-        }
-      } label: { Label("Start Next Period", systemImage: "forward.fill") }
+    } else if let pendingKickoffTitle, let onOpenPendingKickoff {
+      Button(action: onOpenPendingKickoff) {
+        Label(pendingKickoffTitle, systemImage: "forward.fill")
+      }
     }
   }
 }

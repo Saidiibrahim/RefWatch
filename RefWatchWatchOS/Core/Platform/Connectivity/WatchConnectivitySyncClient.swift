@@ -14,92 +14,73 @@ import WatchConnectivity
 final class WatchConnectivitySyncClient: NSObject, ConnectivitySyncProvidingExtended {
   #if canImport(WatchConnectivity)
   private let session: WCSessioning?
-  private let queue = DispatchQueue(label: "WatchConnectivitySyncClient")
-  private var aggregateCoordinator: WatchAggregateSyncCoordinator? {
-    didSet {
-      self.configureAggregateCoordinatorCallbacks(previous: oldValue)
-    }
-  }
+  private let completedMatches: WatchMatchOutbox
+  @MainActor private var completedMatchRetry: Task<Void, Never>?
+  private let aggregateCoordinator: WatchAggregateSyncCoordinator?
+  @MainActor var completedMatchOwnerDidChange: (() -> Void)?
+  @MainActor private var lastAnnouncedOwnerID: UUID?
+  @MainActor private var requestedAggregateOwnerID: UUID?
 
   private let aggregateEncoder = AggregateSyncCoding.makeEncoder()
   private let aggregateDecoder = AggregateSyncCoding.makeDecoder()
   private var lastManualStatus: ManualSyncStatusMessage?
   #endif
 
-  init(session: WCSessioning? = nil, aggregateCoordinator: WatchAggregateSyncCoordinator? = nil) {
+  @MainActor
+  init(
+    session: WCSessioning? = nil,
+    aggregateCoordinator: WatchAggregateSyncCoordinator? = nil,
+    completedMatches: WatchMatchOutbox? = nil)
+  {
     #if canImport(WatchConnectivity)
     self.session = session ?? (WCSession.isSupported() ? WCSessionWrapper.shared : nil)
     self.aggregateCoordinator = aggregateCoordinator
+    self.completedMatches = completedMatches ?? WatchMatchOutbox()
     #endif
     super.init()
     #if canImport(WatchConnectivity)
     self.session?.delegate = self
     self.session?.activate()
-    self.configureAggregateCoordinatorCallbacks(previous: nil)
     self.applyInitialApplicationContext()
     self.flushAggregateDeltas()
+    self.flushCompletedMatches()
     #endif
   }
 
-  func setAggregateCoordinator(_ coordinator: WatchAggregateSyncCoordinator) {
+  @MainActor
+  var completedMatchOwnerID: UUID? {
     #if canImport(WatchConnectivity)
-    self.aggregateCoordinator = coordinator
-    self.applyInitialApplicationContext()
-    self.flushAggregateDeltas()
-    #endif
-  }
-
-  var isAvailable: Bool {
-    #if canImport(WatchConnectivity)
-    return WCSession.isSupported()
+    let rawOwner = self.session?.receivedApplicationContext[WatchMatchDelivery.ownerContextKey] as? String
+    return rawOwner.flatMap(UUID.init(uuidString:))
     #else
-    return false
+    return nil
     #endif
   }
 
-  func sendCompletedMatch(_ match: CompletedMatch) {
+  @MainActor
+  func sendCompletedMatch(_ match: CompletedMatch) throws {
     #if canImport(WatchConnectivity)
-    guard let session else {
-      DispatchQueue.main.async {
-        NotificationCenter.default.post(
-          name: .syncNonrecoverableError,
-          object: nil,
-          userInfo: ["error": "WCSession unavailable", "context": "watch.sendCompletedMatch.sessionNil"])
-      }
-      return
-    }
-    self.queue.async {
-      let encoder = JSONEncoder()
-      encoder.dateEncodingStrategy = .iso8601
-      guard let data = try? encoder.encode(match) else {
-        DispatchQueue.main.async {
-          NotificationCenter.default.post(
-            name: .syncNonrecoverableError,
-            object: nil,
-            userInfo: ["error": "encode failed", "context": "watch.sendCompletedMatch.encode"])
-        }
-        return
-      }
-      let payload: [String: Any] = [
-        "type": "completedMatch",
-        "data": data,
-      ]
-      let sendOrFallback = {
-        // Durable enqueue so we don't lose the match if the phone drops connection mid-send
-        session.transferUserInfo(payload)
-        NotificationCenter.default.post(
-          name: .syncFallbackOccurred,
-          object: self,
-          userInfo: ["context": "watch.completedMatch.sendMessageFallback"])
-      }
+    // A standalone result remains available in watch history.
+    guard let key = WatchMatchDelivery.Key(snapshot: match) else { return }
+    try self.completedMatches.enqueue(match, key: key)
+    self.flushCompletedMatches()
+    #endif
+  }
 
-      if session.isReachable {
-        session.sendMessage(payload, errorHandler: { _ in
-          sendOrFallback()
-        })
-      } else {
-        sendOrFallback()
+  @MainActor
+  func flushCompletedMatches() {
+    #if canImport(WatchConnectivity)
+    guard self.completedMatchRetry == nil,
+          let session, session.canTransferFiles,
+          let ownerID = self.completedMatchOwnerID else { return }
+    do {
+      let outstanding = session.outstandingCompletedMatches
+      for (key, url) in try self.completedMatches.pending(for: ownerID) where !outstanding.contains(key) {
+        session.transferCompletedMatch(url, key: key)
       }
+    } catch {
+      self.reportCompletedMatchError(context: "watch.completedMatch.flush")
+      self.scheduleCompletedMatchRetry()
     }
     #endif
   }
@@ -108,13 +89,16 @@ final class WatchConnectivitySyncClient: NSObject, ConnectivitySyncProvidingExte
 
   /// Sends a lightweight schedule status update to the paired iPhone.
   /// Intended for flipping a scheduled match to in_progress at kickoff.
-  func sendScheduleStatusUpdate(scheduledId: UUID, status: String = "in_progress") {
+  @MainActor
+  func sendScheduleStatusUpdate(scheduledId: UUID, status: String, ownerID: UUID?) {
     #if canImport(WatchConnectivity)
-    guard let session else { return }
+    guard let session, session.canTransferFiles,
+          let ownerID, ownerID == self.completedMatchOwnerID else { return }
     let payload: [String: Any] = [
       "type": "scheduleStatusUpdate",
       "scheduledId": scheduledId.uuidString,
       "status": status,
+      "ownerID": ownerID.uuidString,
     ]
     if session.isReachable {
       session.sendMessage(payload) { _ in
@@ -129,8 +113,9 @@ final class WatchConnectivitySyncClient: NSObject, ConnectivitySyncProvidingExte
   }
 
   #if canImport(WatchConnectivity)
+  @MainActor
   func requestManualAggregateSync(reason: ManualSyncRequestMessage.Reason = .manual) {
-    guard let session else { return }
+    guard let session, session.canTransferFiles else { return }
     let message = ManualSyncRequestMessage(reason: reason)
     guard let data = try? aggregateEncoder.encode(message) else {
       NotificationCenter.default.post(
@@ -165,8 +150,10 @@ final class WatchConnectivitySyncClient: NSObject, ConnectivitySyncProvidingExte
   func flushAggregateDeltas() {
     Task { @MainActor [weak self] in
       guard let self else { return }
-      guard let session = self.session, let coordinator = self.aggregateCoordinator else { return }
-      let envelopes = coordinator.pendingDeltaEnvelopes()
+      guard let session = self.session, session.canTransferFiles,
+            let coordinator = self.aggregateCoordinator,
+            let ownerID = self.completedMatchOwnerID else { return }
+      let envelopes = coordinator.pendingDeltaEnvelopes(for: ownerID)
       guard envelopes.isEmpty == false else { return }
       let encoder = self.aggregateEncoder
       var sent: [UUID] = []
@@ -191,35 +178,43 @@ final class WatchConnectivitySyncClient: NSObject, ConnectivitySyncProvidingExte
     }
   }
 
-  private func configureAggregateCoordinatorCallbacks(previous: WatchAggregateSyncCoordinator?) {
-    Task { @MainActor [weak self] in
-      previous?.libraryDidChange = nil
-      guard let self, let coordinator = self.aggregateCoordinator else { return }
-      coordinator.libraryDidChange = { [weak self] in
-        self?.flushAggregateDeltas()
-      }
-    }
-  }
-
   func latestManualStatus() -> ManualSyncStatusMessage? {
     self.lastManualStatus
   }
 
+  @MainActor
   private func applyInitialApplicationContext() {
     guard let session else { return }
     self.handleApplicationContext(session.receivedApplicationContext)
   }
 
+  @MainActor
   private func handleApplicationContext(_ context: [String: Any]) {
-    guard
-      let data = context["aggregatesSnapshot"] as? Data
-    else { return }
-    self.ingestAggregatesSnapshot(data)
+    let currentOwner = self.completedMatchOwnerID
+    if currentOwner != self.lastAnnouncedOwnerID {
+      self.lastAnnouncedOwnerID = currentOwner
+      self.requestedAggregateOwnerID = nil
+      self.completedMatchOwnerDidChange?()
+    }
+    self.flushCompletedMatches()
+    guard let currentOwner else { return }
+    if (context[WatchMatchDelivery.ownerContextKey] as? String).flatMap(UUID.init(uuidString:)) == currentOwner,
+       let data = context[WatchMatchDelivery.scopedAggregateSnapshot] as? Data {
+      self.ingestAggregatesSnapshot(data, ownerID: currentOwner)
+    }
+    if self.session?.canTransferFiles == true,
+       let coordinator = self.aggregateCoordinator,
+       coordinator.currentStatus().libraryOwnerID != currentOwner,
+       self.requestedAggregateOwnerID != currentOwner {
+      self.requestedAggregateOwnerID = currentOwner
+      self.requestManualAggregateSync(reason: .connectivity)
+    }
   }
 
+  @MainActor
   private func handleIncomingMessage(_ message: [String: Any]) {
-    if let data = message["aggregatesSnapshot"] as? Data {
-      self.ingestAggregatesSnapshot(data)
+    if let receipt = WatchMatchDelivery.Message.savedReceipt.key(from: message) {
+      self.acknowledgeCompletedMatch(receipt)
       return
     }
 
@@ -237,32 +232,49 @@ final class WatchConnectivitySyncClient: NSObject, ConnectivitySyncProvidingExte
         return
       }
       self.lastManualStatus = status
-      Task { @MainActor [weak self] in
-        self?.aggregateCoordinator?.applyManualSyncStatus(status)
-      }
-    case "aggregatesSnapshot":
-      guard let data = message["payload"] as? Data else {
-        NotificationCenter.default.post(
-          name: .syncNonrecoverableError,
-          object: nil,
-          userInfo: [
-            "error": "missing aggregates snapshot payload",
-            "context": "watch.aggregate.snapshot.messagePayload",
-          ])
-        return
-      }
-      self.ingestAggregatesSnapshot(data)
+      self.aggregateCoordinator?.applyManualSyncStatus(status)
+    case WatchMatchDelivery.scopedAggregateSnapshot:
+      guard let currentOwner = self.completedMatchOwnerID,
+            (message["ownerID"] as? String).flatMap(UUID.init(uuidString:)) == currentOwner,
+            let data = message["payload"] as? Data else { return }
+      self.ingestAggregatesSnapshot(data, ownerID: currentOwner)
     default:
       break
     }
   }
 
-  private func ingestAggregatesSnapshot(_ data: Data) {
-    guard self.aggregateCoordinator != nil else { return }
-    Task { @MainActor [weak self] in
-      self?.aggregateCoordinator?.ingestSnapshotData(data)
-      self?.flushAggregateDeltas()
+  @MainActor
+  private func ingestAggregatesSnapshot(_ data: Data, ownerID: UUID) {
+    self.aggregateCoordinator?.ingestSnapshotData(data, ownerID: ownerID)
+    self.flushAggregateDeltas()
+  }
+
+  @MainActor
+  func acknowledgeCompletedMatch(_ key: WatchMatchDelivery.Key) {
+    do {
+      try self.completedMatches.acknowledge(key)
+    } catch {
+      self.reportCompletedMatchError(context: "watch.completedMatch.acknowledge")
+      self.scheduleCompletedMatchRetry()
     }
+  }
+
+  @MainActor
+  private func scheduleCompletedMatchRetry() {
+    guard self.completedMatchRetry == nil else { return }
+    self.completedMatchRetry = Task { @MainActor [weak self] in
+      try? await Task.sleep(for: .seconds(30))
+      guard let self, !Task.isCancelled else { return }
+      self.completedMatchRetry = nil
+      self.flushCompletedMatches()
+    }
+  }
+
+  private func reportCompletedMatchError(context: String) {
+    NotificationCenter.default.post(name: .syncNonrecoverableError, object: nil, userInfo: [
+      "error": "completed match handoff failed",
+      "context": context,
+    ])
   }
   #endif
 }
@@ -274,24 +286,34 @@ extension WatchConnectivitySyncClient: WCSessionDelegate {
     activationDidCompleteWith activationState: WCSessionActivationState,
     error: Error?)
   {
-    self.applyInitialApplicationContext()
+    Task { @MainActor [weak self] in self?.applyInitialApplicationContext() }
     self.flushAggregateDeltas()
   }
 
   func sessionReachabilityDidChange(_ session: WCSession) {
     self.flushAggregateDeltas()
+    Task { @MainActor [weak self] in self?.flushCompletedMatches() }
   }
 
   func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
-    self.handleApplicationContext(applicationContext)
+    Task { @MainActor [weak self] in self?.handleApplicationContext(applicationContext) }
   }
 
   func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
-    self.handleIncomingMessage(message)
+    Task { @MainActor [weak self] in self?.handleIncomingMessage(message) }
   }
 
   func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) {
-    self.handleIncomingMessage(userInfo)
+    Task { @MainActor [weak self] in self?.handleIncomingMessage(userInfo) }
+  }
+
+  func session(_ session: WCSession, didFinish fileTransfer: WCSessionFileTransfer, error: Error?) {
+    guard WatchMatchDelivery.Message.completedMatch.key(from: fileTransfer.file.metadata ?? [:]) != nil else { return }
+    if error != nil {
+      self.reportCompletedMatchError(context: "watch.completedMatch.transfer")
+    }
+    // Transport completion does not establish that the phone saved the match.
+    Task { @MainActor [weak self] in self?.scheduleCompletedMatchRetry() }
   }
 }
 #endif

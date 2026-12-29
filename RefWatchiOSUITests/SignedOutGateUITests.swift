@@ -5,13 +5,32 @@ final class SignedOutGateUITests: XCTestCase {
     continueAfterFailure = false
   }
 
-  func testGate_whenSignedOut_showsBlockingExperience() {
+  func testGate_whenSignedOut_opensOneSignInActionAndRecoversFromFailure() {
     let app = XCUIApplication()
     app.launchRefWatch(authState: "signed_out")
+    XCTAssertTrue(app.staticTexts["Ready for kick-off?"].waitForExistence(timeout: 5))
+    XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "on your invitation")).firstMatch.exists)
+    XCTAssertFalse(app.buttons["Create Account"].exists)
+    let signIn = app.buttons.matching(identifier: "Sign In")
+    XCTAssertEqual(signIn.count, 1)
 
-    XCTAssertTrue(app.staticTexts["Sign in to continue"].waitForExistence(timeout: 5))
-    let message = "Sign in to keep your matches, timers, and teams in sync across your devices."
-    XCTAssertTrue(app.staticTexts[message].exists)
-    XCTAssertTrue(app.buttons["Create Account"].exists)
+    // The UI test adapter always fails locally and never opens a real browser.
+    signIn.firstMatch.tap()
+    XCTAssertTrue(app.staticTexts["signInError"].waitForExistence(timeout: 5))
+    XCTAssertTrue(signIn.firstMatch.isEnabled)
+    XCTAssertFalse(app.buttons["Continue to Sign In"].exists)
+    XCTAssertFalse(app.tabBars.firstMatch.exists)
+  }
+
+  func testGate_withAccessibilityType_keepsSignInReachable() {
+    let app = XCUIApplication()
+    app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+    app.launchRefWatch(authState: "signed_out")
+    let action = app.buttons["Sign In"]
+    XCTAssertTrue(action.waitForExistence(timeout: 5))
+    for _ in 0..<4 where !action.isHittable { app.swipeUp() }
+    XCTAssertTrue(action.isHittable)
+    action.tap()
+    XCTAssertTrue(app.staticTexts["signInError"].waitForExistence(timeout: 5))
   }
 }

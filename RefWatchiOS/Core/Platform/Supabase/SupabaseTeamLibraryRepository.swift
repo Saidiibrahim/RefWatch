@@ -22,6 +22,7 @@ final class BackendTeamLibraryRepository: TeamLibraryStoring, TeamLibraryReferen
   private let metadataPersistor: TeamLibraryMetadataPersisting
   private let log = AppLog.supabase
   private let dateProvider: () -> Date
+  private let diagnosticsNotifications: NotificationCenter
 
   private var authCancellable: AnyCancellable?
   private var ownerUUID: UUID?
@@ -40,6 +41,7 @@ final class BackendTeamLibraryRepository: TeamLibraryStoring, TeamLibraryReferen
     api: TeamRemoteServing,
     backlog: TeamLibrarySyncBacklogStoring,
     metadataPersistor: TeamLibraryMetadataPersisting? = nil,
+    diagnosticsNotifications: NotificationCenter = .default,
     dateProvider: @escaping () -> Date = Date.init)
   {
     self.store = store
@@ -48,6 +50,7 @@ final class BackendTeamLibraryRepository: TeamLibraryStoring, TeamLibraryReferen
     self.backlog = backlog
     self.metadataPersistor = metadataPersistor ?? store
     self.dateProvider = dateProvider
+    self.diagnosticsNotifications = diagnosticsNotifications
     self.pendingDeletions = backlog.loadPendingDeletionIDs()
     publishSyncStatus()
 
@@ -189,13 +192,6 @@ extension BackendTeamLibraryRepository {
       self.processingTask = nil
       self.pendingPushes.removeAll()
       self.pendingDeletions.removeAll()
-      self.backlog.clearAll()
-      do {
-        try self.store.wipeAllForLogout()
-        self.log.notice("Cleared team library cache after sign-out")
-      } catch {
-        self.log.error("Failed to wipe team library on sign-out: \(error.localizedDescription, privacy: .public)")
-      }
       publishSyncStatus()
     case let .signedIn(userId, _, _):
       guard let uuid = UUID(uuidString: userId) else {
@@ -625,7 +621,7 @@ extension BackendTeamLibraryRepository {
       "signedIn": self.ownerUUID != nil,
       "timestamp": self.dateProvider(),
     ]
-    NotificationCenter.default.post(name: .syncStatusUpdate, object: nil, userInfo: info)
+    diagnosticsNotifications.post(name: .syncStatusUpdate, object: nil, userInfo: info)
   }
 
   fileprivate enum TeamSyncPhase { case push, delete }
@@ -637,7 +633,7 @@ extension BackendTeamLibraryRepository {
     let contextSuffix = self.containsHTTPStatus(error, code: 404) ? ".404" : ""
     let context = "team_library.\(phaseLabel)\(contextSuffix)"
 
-    NotificationCenter.default.post(
+    diagnosticsNotifications.post(
       name: .syncNonrecoverableError,
       object: nil,
       userInfo: [

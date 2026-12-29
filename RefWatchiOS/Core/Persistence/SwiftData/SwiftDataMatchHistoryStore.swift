@@ -6,7 +6,6 @@
 //
 //  Responsibilities
 //  - Persist completed match snapshots using a SwiftData model (`CompletedMatchRecord`).
-//  - On first use, perform a one-time import from the legacy JSON store with de-duplication by `id`.
 //  - Attach `ownerId` using the injected `AuthenticationProviding` if the snapshot is missing it (idempotent).
 //  - Post `.matchHistoryDidChange` notifications on the main thread after mutations.
 //
@@ -45,6 +44,7 @@ final class SwiftDataMatchHistoryStore: MatchHistoryStoring {
   /// when full pagination is needed.
   func loadAll() throws -> [CompletedMatch] {
     var desc = FetchDescriptor<CompletedMatchRecord>(
+      predicate: #Predicate { $0.deletedAt == nil },
       sortBy: [SortDescriptor(\.completedAt, order: .reverse)])
     // Reasonable default bound to protect memory on large datasets
     desc.fetchLimit = 200
@@ -55,6 +55,7 @@ final class SwiftDataMatchHistoryStore: MatchHistoryStoring {
   /// Paginates completed matches using SwiftData’s fetch offset/limit.
   func loadPage(offset: Int, limit: Int) throws -> [CompletedMatch] {
     var desc = FetchDescriptor<CompletedMatchRecord>(
+      predicate: #Predicate { $0.deletedAt == nil },
       sortBy: [SortDescriptor(\.completedAt, order: .reverse)])
     desc.fetchOffset = max(0, offset)
     desc.fetchLimit = max(1, limit)
@@ -66,10 +67,11 @@ final class SwiftDataMatchHistoryStore: MatchHistoryStoring {
   /// When `completedAt` is `nil`, returns the newest `limit` snapshots.
   func loadBefore(completedAt: Date?, limit: Int) throws -> [CompletedMatch] {
     var desc = FetchDescriptor<CompletedMatchRecord>(
+      predicate: #Predicate { $0.deletedAt == nil },
       sortBy: [SortDescriptor(\.completedAt, order: .reverse)])
     desc.fetchLimit = max(1, limit)
     if let cutoff = completedAt {
-      desc.predicate = #Predicate { $0.completedAt < cutoff }
+      desc.predicate = #Predicate { $0.deletedAt == nil && $0.completedAt < cutoff }
     }
     let rows = try context.fetch(desc)
     return rows.compactMap { Self.decode($0.payload) }
@@ -81,6 +83,7 @@ final class SwiftDataMatchHistoryStore: MatchHistoryStoring {
     let data = try Self.encode(snapshot)
 
     if let existing = try fetchRecord(id: snapshot.id) {
+      if existing.payload == data { return }
       existing.completedAt = snapshot.completedAt
       existing.ownerId = snapshot.ownerId
       existing.homeTeam = snapshot.match.homeTeam
@@ -114,7 +117,12 @@ final class SwiftDataMatchHistoryStore: MatchHistoryStoring {
         needsRemoteSync: true)
       self.context.insert(row)
     }
-    try self.context.save()
+    do {
+      try self.context.save()
+    } catch {
+      self.context.rollback()
+      throw error
+    }
     NotificationCenter.default.post(name: .matchHistoryDidChange, object: nil)
   }
 
@@ -132,10 +140,6 @@ final class SwiftDataMatchHistoryStore: MatchHistoryStoring {
     try performWipeAll()
   }
 
-  func wipeAllForLogout() throws {
-    try performWipeAll()
-  }
-
   // MARK: - Helpers
 
   func fetchRecord(id: UUID) throws -> CompletedMatchRecord? {
@@ -149,12 +153,19 @@ final class SwiftDataMatchHistoryStore: MatchHistoryStoring {
     return try self.context.fetch(desc)
   }
 
+  func fetchRecoveryRecords() throws -> [CompletedMatchRecord] {
+    let desc = FetchDescriptor<CompletedMatchRecord>(
+      predicate: #Predicate { $0.recoveryReason != nil },
+      sortBy: [SortDescriptor(\.completedAt, order: .reverse)])
+    return try self.context.fetch(desc)
+  }
+
   /// Attaches the current user as owner if snapshot lacks an `ownerId`.
   private func attachOwnerIfNeeded(_ match: CompletedMatch) -> CompletedMatch {
     match.attachingOwnerIfMissing(using: self.auth)
   }
 
-  /// Ensures a Supabase user is available before mutating persistence.
+  /// Ensures an authenticated account is available before mutating persistence.
   private func requireSignedIn(operation: String) throws {
     guard self.auth.currentUserId != nil else {
       throw PersistenceAuthError.signedOut(operation: operation)
@@ -163,7 +174,7 @@ final class SwiftDataMatchHistoryStore: MatchHistoryStoring {
 
   static func encoder() -> JSONEncoder {
     let enc = JSONEncoder()
-    enc.outputFormatting = [.prettyPrinted]
+    enc.outputFormatting = [.sortedKeys]
     enc.dateEncodingStrategy = .iso8601
     return enc
   }

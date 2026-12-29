@@ -114,7 +114,7 @@ import SwiftUI
     switch MatchParticipantSelectionResolver.resolveCardPlayers(
       match: match,
       team: self.teamSide,
-      libraryTeams: self.matchViewModel.libraryTeams,
+      libraryTeams: self.matchViewModel.participantLibraryTeams,
       events: self.matchViewModel.matchEvents)
     {
     case let .savedSheet(players), let .legacyLibrary(players):

@@ -35,6 +35,10 @@ struct BackendMatchIngestService {
   }
 
   func delete(id: String) async throws {
-    try await client.sendWithoutResponse(path: "/api/matches/\(id)", method: .delete)
+    do {
+      try await client.sendWithoutResponse(path: "/api/matches/\(id)", method: .delete)
+    } catch BackendAPIError.server(status: 404, message: "not_found") {
+      return
+    }
   }
 }

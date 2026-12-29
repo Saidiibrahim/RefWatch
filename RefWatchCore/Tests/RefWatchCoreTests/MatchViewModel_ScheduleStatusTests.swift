@@ -64,8 +64,8 @@ struct MatchViewModelScheduleStatusTests {
         #expect(vm.currentMatch == nil)
     }
 
-    @Test("finalizeMatch bridges completed schedule status over connectivity when updater is unavailable")
-    func finalizeMatchBridgesCompletedStatusWithoutUpdater() async throws {
+    @Test("watch finalization carries schedule ID in the result handoff")
+    func finalizeMatchCarriesScheduleIDWithoutSeparateStatusUpdate() async throws {
         let mockHistory = InMemoryHistory()
         let connectivity = SpyConnectivity()
         let vm = MatchViewModel(
@@ -80,11 +80,8 @@ struct MatchViewModelScheduleStatusTests {
         if var m = vm.currentMatch { m.scheduledMatchId = scheduledId; vm.currentMatch = m }
 
         vm.finalizeMatch()
-        try await Task.sleep(nanoseconds: 100_000_000)
-
-        #expect(connectivity.scheduleStatusUpdates.count == 1)
-        #expect(connectivity.scheduleStatusUpdates.first?.scheduledId == scheduledId)
-        #expect(connectivity.scheduleStatusUpdates.first?.status == "completed")
+        #expect(connectivity.scheduleStatusUpdates.isEmpty)
+        #expect(connectivity.completedMatches.first?.scheduledMatchId == scheduledId)
     }
 
     @Test("finalizeMatch calls updater only once per finalization")
@@ -191,13 +188,13 @@ private final class SpyConnectivity: ConnectivitySyncProvidingExtended {
     private(set) var completedMatches: [CompletedMatch] = []
     private(set) var scheduleStatusUpdates: [ScheduleStatusUpdate] = []
 
-    var isAvailable: Bool { true }
+    var completedMatchOwnerID: UUID? { nil }
 
     func sendCompletedMatch(_ match: CompletedMatch) {
         self.completedMatches.append(match)
     }
 
-    func sendScheduleStatusUpdate(scheduledId: UUID, status: String) {
+    func sendScheduleStatusUpdate(scheduledId: UUID, status: String, ownerID: UUID?) {
         self.scheduleStatusUpdates.append(.init(scheduledId: scheduledId, status: status))
     }
 }

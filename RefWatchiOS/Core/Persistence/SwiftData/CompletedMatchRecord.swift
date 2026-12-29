@@ -29,11 +29,15 @@ final class CompletedMatchRecord {
     // Full snapshot retained as encoded JSON for fidelity
     var payload: Data
 
-    // Supabase metadata
+    // Backend sync state
     var remoteUpdatedAt: Date?
     var needsRemoteSync: Bool
     var lastSyncedAt: Date?
     var sourceDeviceId: String?
+    var pendingUpload: Data?
+    var deletedAt: Date?
+    var needsRemoteDeletion: Bool?
+    var recoveryReason: String?
 
     init(
         id: UUID,

@@ -125,6 +125,185 @@ final class ActiveMatchSessionRestoreTests: XCTestCase {
     XCTAssertTrue(restoredLifecycleHaptics.playedCues.isEmpty)
   }
 
+  func testRestoredExpiredPeriodRejectsClockActionsUntilPeriodEndIsCommitted() throws {
+    let store = InMemoryActiveMatchSessionStore()
+    let original = self.makeViewModel(store: store)
+    original.currentMatch = Match(duration: 90 * 60, numberOfPeriods: 2, halfTimeLength: 60)
+    original.startMatch()
+    var boundary = try XCTUnwrap(store.load())
+    boundary.pendingPeriodBoundaryDecision = .firstHalf
+    boundary.isMatchInProgress = false
+    boundary.isInStoppage = true
+    let events = boundary.matchEvents.map(\.id)
+    let kickoff = boundary.match.startTime
+
+    let restored = self.makeViewModel(store: store)
+    restored.restore(from: boundary)
+    defer {
+      original.resetMatch()
+      restored.resetMatch()
+    }
+    XCTAssertFalse(restored.canStartMatch)
+    restored.startMatch()
+    restored.pauseMatch()
+    XCTAssertFalse(restored.isPaused)
+    restored.resumeMatch()
+    restored.startNextPeriod()
+    XCTAssertFalse(restored.isMatchInProgress)
+    XCTAssertTrue(restored.isInStoppage)
+    XCTAssertEqual(restored.currentPeriod, 1)
+    XCTAssertEqual(restored.pendingPeriodBoundaryDecision, .firstHalf)
+    XCTAssertEqual(restored.currentMatch?.startTime, kickoff)
+    XCTAssertEqual(restored.matchEvents.map(\.id), events)
+
+    restored.endCurrentPeriod()
+    XCTAssertNil(restored.pendingPeriodBoundaryDecision)
+    XCTAssertTrue(restored.waitingForHalfTimeStart)
+    XCTAssertFalse(restored.canStartMatch)
+    restored.startMatch()
+    restored.startNextPeriod()
+    XCTAssertTrue(restored.waitingForHalfTimeStart)
+    XCTAssertFalse(restored.isMatchInProgress)
+    XCTAssertEqual(restored.matchEvents.map(\.eventType), boundary.matchEvents.map(\.eventType) + [.periodEnd(1)])
+    restored.startHalfTimeManually()
+    XCTAssertTrue(restored.isHalfTime)
+    XCTAssertFalse(restored.canStartMatch)
+    restored.endHalfTimeManually()
+    XCTAssertTrue(restored.waitingForSecondHalfStart)
+    XCTAssertFalse(restored.canStartMatch)
+    restored.startSecondHalfManually()
+    XCTAssertEqual(restored.currentPeriod, 2)
+    XCTAssertTrue(restored.isMatchInProgress)
+  }
+
+  func testExpiredRegulationAndExtraTimeKeepTheirExistingTransitions() throws {
+    let store = InMemoryActiveMatchSessionStore()
+    let vm = self.makeViewModel(store: store)
+    vm.currentMatch = Match(
+      duration: 90 * 60, numberOfPeriods: 2, halfTimeLength: 60,
+      hasExtraTime: true, hasPenalties: true)
+    vm.startMatch()
+    var boundary = try XCTUnwrap(store.load())
+    defer { vm.resetMatch() }
+
+    boundary.currentPeriod = 2
+    boundary.isMatchInProgress = false
+    boundary.pendingPeriodBoundaryDecision = .secondHalf
+    vm.restore(from: boundary)
+    vm.endCurrentPeriod()
+    XCTAssertTrue(vm.waitingForET1Start)
+    XCTAssertFalse(vm.canStartMatch)
+
+    boundary.currentPeriod = 3
+    boundary.pendingPeriodBoundaryDecision = .extraTimeFirstHalf
+    vm.restore(from: boundary)
+    vm.endCurrentPeriod()
+    XCTAssertTrue(vm.waitingForET2Start)
+    XCTAssertFalse(vm.canStartMatch)
+
+    boundary.currentPeriod = 4
+    boundary.pendingPeriodBoundaryDecision = .extraTimeSecondHalf
+    vm.restore(from: boundary)
+    vm.endCurrentPeriod()
+    XCTAssertTrue(vm.waitingForPenaltiesStart)
+    XCTAssertFalse(vm.canStartMatch)
+
+    boundary.currentPeriod = 2
+    boundary.pendingPeriodBoundaryDecision = .secondHalf
+    boundary.match.hasExtraTime = false
+    boundary.match.hasPenalties = false
+    vm.restore(from: boundary)
+    vm.endCurrentPeriod()
+    XCTAssertTrue(vm.isFullTime)
+    XCTAssertFalse(vm.canStartMatch)
+  }
+
+  func testManualRegulationEndWithPenaltiesAndNoExtraTimeWaitsForFirstKicker() throws {
+    let store = InMemoryActiveMatchSessionStore()
+    let vm = self.makeViewModel(store: store)
+    defer { vm.resetMatch() }
+    vm.currentMatch = Match(duration: 90 * 60, numberOfPeriods: 2, halfTimeLength: 60, hasPenalties: true)
+    startSecondHalf(in: vm)
+    vm.recordGoal(team: .home, goalType: .regular)
+    vm.pauseMatch()
+    XCTAssertFalse(vm.currentPeriodEndsMatch)
+
+    vm.endCurrentPeriod()
+    assertWaitingForPenalties(vm)
+    XCTAssertEqual(vm.matchEvents.filter { $0.eventType == .periodEnd(2) }.count, 1)
+    XCTAssertEqual(vm.currentMatch?.homeScore, 1)
+
+    // Leaving the picker without selecting a side keeps the match pending.
+    let restored = self.makeViewModel(store: store)
+    XCTAssertTrue(restored.restorePersistedActiveMatchSessionIfAvailable())
+    assertWaitingForPenalties(restored)
+    XCTAssertTrue(restored.startPenalties(withFirstKicker: .away))
+    XCTAssertTrue(restored.penaltyShootoutActive)
+    XCTAssertFalse(restored.waitingForPenaltiesStart)
+    XCTAssertEqual(restored.currentPeriod, 3)
+    restored.resetMatch()
+  }
+
+  func testExpiredRegulationWithPenaltiesAndNoExtraTimeDoesNotFinishMatch() throws {
+    let store = InMemoryActiveMatchSessionStore()
+    let vm = self.makeViewModel(store: store)
+    defer { vm.resetMatch() }
+    vm.currentMatch = Match(duration: 90 * 60, numberOfPeriods: 2, halfTimeLength: 60, hasPenalties: true)
+    startSecondHalf(in: vm)
+    var snapshot = try XCTUnwrap(store.load())
+    snapshot.isMatchInProgress = false
+    snapshot.pendingPeriodBoundaryDecision = .secondHalf
+    vm.restore(from: snapshot)
+    XCTAssertFalse(vm.currentPeriodEndsMatch)
+
+    vm.endCurrentPeriod()
+    assertWaitingForPenalties(vm)
+    XCTAssertEqual(vm.matchEvents.filter { $0.eventType == .periodEnd(2) }.count, 1)
+  }
+
+  func testEndingActiveExtraTimeSecondHalfStopsClockAndWaitsForPenalties() {
+    let vm = self.makeViewModel(store: InMemoryActiveMatchSessionStore())
+    defer { vm.resetMatch() }
+    vm.currentMatch = Match(
+      duration: 90 * 60, numberOfPeriods: 2, halfTimeLength: 60,
+      hasExtraTime: true, hasPenalties: true)
+    startSecondHalf(in: vm)
+    XCTAssertFalse(vm.currentPeriodEndsMatch)
+    vm.endCurrentPeriod()
+    XCTAssertTrue(vm.waitingForET1Start)
+    XCTAssertFalse(vm.waitingForPenaltiesStart)
+    vm.startExtraTimeFirstHalfManually()
+    vm.endCurrentPeriod()
+    XCTAssertTrue(vm.waitingForET2Start)
+    vm.startExtraTimeSecondHalfManually()
+    XCTAssertTrue(vm.isMatchInProgress)
+    XCTAssertFalse(vm.currentPeriodEndsMatch)
+
+    vm.endCurrentPeriod()
+    assertWaitingForPenalties(vm)
+    XCTAssertEqual(vm.matchEvents.filter { $0.eventType == .periodEnd(4) }.count, 1)
+    XCTAssertTrue(vm.startPenalties(withFirstKicker: .home))
+    XCTAssertEqual(vm.currentPeriod, 5)
+  }
+
+  private func startSecondHalf(in vm: MatchViewModel) {
+    vm.startMatch()
+    vm.endCurrentPeriod()
+    vm.startHalfTimeManually()
+    vm.endHalfTimeManually()
+    vm.startSecondHalfManually()
+  }
+
+  private func assertWaitingForPenalties(_ vm: MatchViewModel, file: StaticString = #filePath, line: UInt = #line) {
+    XCTAssertTrue(vm.waitingForPenaltiesStart, file: file, line: line)
+    XCTAssertFalse(vm.isMatchInProgress, file: file, line: line)
+    XCTAssertFalse(vm.isPaused, file: file, line: line)
+    XCTAssertFalse(vm.penaltyShootoutActive, file: file, line: line)
+    XCTAssertFalse(vm.matchCompleted, file: file, line: line)
+    XCTAssertFalse(vm.isFullTime, file: file, line: line)
+    XCTAssertNil(vm.pendingPeriodBoundaryDecision, file: file, line: line)
+  }
+
   func test_restoreRoundTrip_preservesFrozenMatchSheets() async throws {
     let store = InMemoryActiveMatchSessionStore()
     let viewModel = self.makeViewModel(store: store)

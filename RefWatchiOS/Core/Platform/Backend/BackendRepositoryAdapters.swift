@@ -7,11 +7,13 @@ struct BackendMatchRepositoryAPI: MatchRemoteServing {
   private let api: BackendMatchIngestService
   init(client: BackendAPIClient) { api = BackendMatchIngestService(client: client) }
 
-  func ingestMatchBundle(_ request: MatchRemoteContract.MatchBundleRequest) async throws
+  func ingestMatchBundle(_ upload: MatchRemoteContract.PendingUpload) async throws
     -> MatchRemoteContract.SyncResult
   {
-    let result = try await api.ingest(request, idempotencyKey: request.match.id.uuidString)
-    guard let id = UUID(uuidString: result.matchId) else { throw BackendAPIError.invalidResponse }
+    let result = try await api.ingest(upload.request, idempotencyKey: upload.id.uuidString)
+    guard let id = UUID(uuidString: result.matchId), id == upload.request.match.id else {
+      throw BackendAPIError.invalidResponse
+    }
     return .init(matchId: id, updatedAt: result.updatedAt)
   }
 
@@ -22,6 +24,7 @@ struct BackendMatchRepositoryAPI: MatchRemoteServing {
     return rows.map { row in
       var match = row.match.remote
       match.deletedAt = row.match.deletedAt
+      match.scheduledMatchId = row.match.scheduledMatchId
       return .init(
         match: match,
         periods: row.periods.map(\.remote),
@@ -72,11 +75,10 @@ struct BackendJournalRepositoryAPI: JournalRemoteServing {
     -> [JournalRemoteContract.RemoteAssessment]
   {
     let rows: [AssessmentRow] = try await api.fetchAssessments(updatedAfter: updatedAfter)
-    return rows.compactMap { row in
-      guard row.deletedAt == nil else { return nil }
-      return .init(id: row.id, matchId: row.matchId, ownerId: row.ownerId, rating: row.rating,
-      overall: row.overall, wentWell: row.wentWell, toImprove: row.toImprove,
-      createdAt: row.createdAt, updatedAt: row.updatedAt)
+    return rows.map { row in
+      .init(id: row.id, matchId: row.matchId, ownerId: row.ownerId, rating: row.rating,
+        overall: row.overall, wentWell: row.wentWell, toImprove: row.toImprove,
+        createdAt: row.createdAt, updatedAt: row.updatedAt, deletedAt: row.deletedAt)
     }
   }
 
@@ -84,6 +86,8 @@ struct BackendJournalRepositoryAPI: JournalRemoteServing {
     -> JournalRemoteContract.SyncResult
   {
     let row: AssessmentRow = try await api.upsertAssessment(AssessmentPayload(request))
+    guard row.id == request.id, row.matchId == request.matchId, row.ownerId == request.ownerId,
+          row.deletedAt == nil else { throw BackendAPIError.invalidResponse }
     return .init(updatedAt: row.updatedAt)
   }
 
@@ -224,9 +228,30 @@ private struct AssessmentRow: Decodable {
   enum CodingKeys: String, CodingKey { case id, rating, overall; case matchId = "match_id"; case ownerId = "owner_id"; case wentWell = "went_well"; case toImprove = "to_improve"; case createdAt = "created_at"; case updatedAt = "updated_at"; case deletedAt = "deleted_at" }
 }
 private struct AssessmentPayload: Encodable {
-  let id: UUID; let matchId: UUID; let rating: Int?; let overall: String?; let wentWell: String?; let toImprove: String?; let createdAt: Date
-  init(_ r: JournalRemoteContract.AssessmentRequest) { id = r.id; matchId = r.matchId; rating = r.rating; overall = r.overall; wentWell = r.wentWell; toImprove = r.toImprove; createdAt = r.createdAt }
-  enum CodingKeys: String, CodingKey { case id, rating, overall; case matchId = "match_id"; case wentWell = "went_well"; case toImprove = "to_improve"; case createdAt = "created_at" }
+  let request: JournalRemoteContract.AssessmentRequest
+
+  init(_ request: JournalRemoteContract.AssessmentRequest) { self.request = request }
+
+  enum CodingKeys: String, CodingKey {
+    case id, rating, overall
+    case matchId = "match_id"
+    case wentWell = "went_well"
+    case toImprove = "to_improve"
+    case createdAt = "created_at"
+    case baseUpdatedAt = "base_updated_at"
+  }
+
+  func encode(to encoder: Encoder) throws {
+    var fields = encoder.container(keyedBy: CodingKeys.self)
+    try fields.encode(request.id, forKey: .id)
+    try fields.encode(request.matchId, forKey: .matchId)
+    try fields.encodeIfPresent(request.rating, forKey: .rating)
+    try fields.encodeIfPresent(request.overall, forKey: .overall)
+    try fields.encodeIfPresent(request.wentWell, forKey: .wentWell)
+    try fields.encodeIfPresent(request.toImprove, forKey: .toImprove)
+    try fields.encode(request.createdAt, forKey: .createdAt)
+    try fields.encode(request.baseUpdatedAt, forKey: .baseUpdatedAt)
+  }
 }
 private struct CompetitionRow: Decodable { let id: UUID; let ownerId: UUID; let name: String; let level: String?; let createdAt: Date; let updatedAt: Date; let deletedAt: Date?; enum CodingKeys: String, CodingKey { case id, name, level; case ownerId = "owner_id"; case createdAt = "created_at"; case updatedAt = "updated_at"; case deletedAt = "deleted_at" } }
 private struct CompetitionPayload: Encodable { let id: UUID; let name: String; let level: String?; init(_ r: CompetitionRemoteContract.CompetitionRequest) { id = r.id; name = r.name; level = r.level } }
@@ -266,6 +291,7 @@ private struct MatchBundleRow: Decodable {
 
 private struct MatchRow: Decodable {
   let id: UUID; let ownerId: UUID; let status: String; let startedAt: Date?; let completedAt: Date
+  let scheduledMatchId: UUID?
   let durationSeconds: Int?; let numberOfPeriods: Int; let regulationMinutes: Int?; let halfTimeMinutes: Int?
   let competitionId: UUID?; let competitionName: String?; let venueId: UUID?; let venueName: String?
   let homeTeamId: UUID?; let homeTeamName: String; let awayTeamId: UUID?; let awayTeamName: String
@@ -274,7 +300,7 @@ private struct MatchRow: Decodable {
   let finalScore: MatchRemoteContract.MatchBundleRequest.FinalScorePayload?
   let sourceDeviceId: String?; let updatedAt: Date; let deletedAt: Date?
   enum CodingKeys: String, CodingKey {
-    case id, status
+    case id, status; case scheduledMatchId = "scheduled_match_id"
     case ownerId = "owner_id"; case startedAt = "started_at"; case completedAt = "completed_at"
     case durationSeconds = "duration_seconds"; case numberOfPeriods = "number_of_periods"
     case regulationMinutes = "regulation_minutes"; case halfTimeMinutes = "half_time_minutes"

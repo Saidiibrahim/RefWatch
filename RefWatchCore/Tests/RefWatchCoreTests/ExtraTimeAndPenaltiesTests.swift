@@ -77,28 +77,35 @@ final class ExtraTimeAndPenaltiesTests: XCTestCase {
     XCTAssertTrue(vm.waitingForPenaltiesStart)
   }
 
-  func test_total_match_time_accumulates_correctly_in_ET2() async throws {
-    throw XCTSkip("Timer scheduling differs under swift test; skip time-accumulation check")
-    let vm = MatchViewModel()
+  func test_total_match_time_in_ET2_includes_regulation_and_ET1() async throws {
+    let timer = TimerManager()
     let match = Match(
-      duration: TimeInterval(20), // two regulation periods of 10s each
+      duration: 20,
       numberOfPeriods: 2,
-      halfTimeLength: TimeInterval(5),
-      extraTimeHalfLength: TimeInterval(5),
+      halfTimeLength: 5,
+      extraTimeHalfLength: 5,
       hasExtraTime: true,
       hasPenalties: false)
-    vm.currentMatch = match
-    vm.waitingForET2Start = true
-    vm.startExtraTimeSecondHalfManually()
 
-    try await Task.sleep(nanoseconds: 1_100_000_000)
-    let total = parseMMSS(vm.matchTime)
-    if total < 25 {
-      XCTExpectFailure("Timer-based ticks may not advance under swift test runloop")
-    } else {
-      XCTAssertGreaterThanOrEqual(total, 25)
-      XCTAssertLessThanOrEqual(total, 27)
-    }
+    // The paused restore emits one snapshot without scheduling a timer tick.
+    let updated = expectation(description: "Restored ET2 snapshot")
+    var restored: TimerManager.Snapshot?
+    timer.restorePeriod(
+      match: match,
+      currentPeriod: 4,
+      persistenceState: .init(periodStartTime: Date().addingTimeInterval(-2.5)),
+      isPaused: true,
+      onTick: {
+        restored = $0
+        updated.fulfill()
+      },
+      onPeriodEnd: { XCTFail("A paused period should not end") })
+    await fulfillment(of: [updated], timeout: 1)
+
+    let snapshot = try XCTUnwrap(restored)
+    let periodElapsed = parseMMSS(snapshot.periodTime)
+    XCTAssertGreaterThanOrEqual(periodElapsed, 2)
+    XCTAssertEqual(parseMMSS(snapshot.matchTime), 25 + periodElapsed)
   }
 
   func test_penalty_attempt_logging_and_tallies() async throws {

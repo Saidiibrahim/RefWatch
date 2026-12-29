@@ -1,72 +1,88 @@
+import CryptoKit
 import Foundation
 
 struct BackendEnvironment: Equatable {
   enum ConfigurationError: LocalizedError, Equatable {
-    case missingValue(key: String)
-    case unresolvedPlaceholder(key: String)
-    case invalidBaseURL(String)
+    case invalidBaseURL
+    case invalidClientId
+    case incompleteStagingConfiguration
 
     var errorDescription: String? {
       switch self {
-      case let .missingValue(key):
-        "Missing configuration value for '\(key)'."
-      case let .unresolvedPlaceholder(key):
-        "Configuration value for '\(key)' contains an unresolved build setting."
-      case let .invalidBaseURL(value):
-        "Backend API base URL is invalid: '\(value)'."
+      case .invalidBaseURL: "RefWatch needs a valid secure API URL."
+      case .invalidClientId: "RefWatch needs a valid WorkOS client ID."
+      case .incompleteStagingConfiguration: "Configure the staging API and WorkOS client together."
       }
     }
   }
 
   let baseURL: URL
-  let clerkPublishableKey: String
+  let workOSClientId: String
 
   static func load(
     infoDictionary: [String: Any]? = Bundle.main.infoDictionary,
     processEnvironment: [String: String] = ProcessInfo.processInfo.environment) throws -> BackendEnvironment
   {
-    let rawURL = try resolve(
-      key: "BACKEND_API_BASE_URL",
-      infoDictionary: infoDictionary,
-      processEnvironment: processEnvironment)
-    let publishableKey = try resolve(
-      key: "CLERK_PUBLISHABLE_KEY",
-      infoDictionary: infoDictionary,
-      processEnvironment: processEnvironment)
+    func configured(_ key: String) -> String {
+      value(for: key, in: infoDictionary, environment: processEnvironment)
+    }
 
-    let trimmedURL = sanitize(rawURL)
-    let trimmedKey = sanitize(publishableKey)
-    guard trimmedURL.contains("$(") == false else {
-      throw ConfigurationError.unresolvedPlaceholder(key: "BACKEND_API_BASE_URL")
+    var rawURL = configured("BACKEND_API_BASE_URL")
+    var clientId = configured("WORKOS_CLIENT_ID")
+    #if DEBUG
+    let stagedURL = configured("BACKEND_STAGING_API_BASE_URL")
+    let stagedClient = configured("WORKOS_STAGING_CLIENT_ID")
+    if !stagedURL.isEmpty || !stagedClient.isEmpty {
+      guard !stagedURL.isEmpty, !stagedClient.isEmpty else {
+        throw ConfigurationError.incompleteStagingConfiguration
+      }
+      (rawURL, clientId) = (stagedURL, stagedClient)
     }
-    guard trimmedKey.contains("$(") == false else {
-      throw ConfigurationError.unresolvedPlaceholder(key: "CLERK_PUBLISHABLE_KEY")
-    }
-    guard let url = URL(string: trimmedURL),
-          ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
-          url.host?.isEmpty == false
+    #endif
+    guard let parts = URLComponents(string: rawURL),
+          let host = parts.host, !host.isEmpty,
+          parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil,
+          parts.scheme == "https" || allowsLocalHTTP(parts),
+          let url = parts.url
     else {
-      throw ConfigurationError.invalidBaseURL(trimmedURL)
+      throw ConfigurationError.invalidBaseURL
     }
-    return BackendEnvironment(baseURL: url, clerkPublishableKey: trimmedKey)
+
+    guard clientId.hasPrefix("client_"),
+          !clientId.dropFirst(7).isEmpty,
+          clientId.dropFirst(7).utf8.allSatisfy({
+            (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0)
+          })
+    else {
+      throw ConfigurationError.invalidClientId
+    }
+    return BackendEnvironment(baseURL: url, workOSClientId: clientId)
   }
 
-  private static func resolve(
-    key: String,
-    infoDictionary: [String: Any]?,
-    processEnvironment: [String: String]) throws -> String
-  {
-    if let value = infoDictionary?[key] as? String, value.isEmpty == false { return value }
-    if let value = processEnvironment[key], value.isEmpty == false { return value }
-    throw ConfigurationError.missingValue(key: key)
+  var identityCacheKey: String { "RefWatch.workosIdentity.v1.\(scopeHash)" }
+
+  func accountScope(for userId: UUID) -> String {
+    "\(scopeHash).\(userId.uuidString.lowercased())"
   }
 
-  private static func sanitize(_ value: String) -> String {
-    var result = value.trimmingCharacters(in: .whitespacesAndNewlines)
-    if result.hasPrefix("\""), result.hasSuffix("\""), result.count > 1 {
-      result.removeFirst()
-      result.removeLast()
-    }
-    return result
+  private var scopeHash: String {
+    let endpoint = baseURL.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    let digest = SHA256.hash(data: Data("\(workOSClientId)\n\(endpoint)".utf8))
+    return digest.map { String(format: "%02x", $0) }.joined()
+  }
+
+  private static func value(for key: String, in infoDictionary: [String: Any]?, environment: [String: String]) -> String {
+    let value = [infoDictionary?[key] as? String, environment[key]]
+      .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+      .first { !$0.isEmpty && !$0.contains("$(") }
+    return value?.trimmingCharacters(in: CharacterSet(charactersIn: "\"")) ?? ""
+  }
+
+  private static func allowsLocalHTTP(_ parts: URLComponents) -> Bool {
+    #if DEBUG
+    return parts.scheme == "http" && ["localhost", "127.0.0.1", "::1"].contains(parts.host ?? "")
+    #else
+    return false
+    #endif
   }
 }

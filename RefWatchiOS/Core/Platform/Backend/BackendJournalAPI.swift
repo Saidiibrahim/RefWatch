@@ -20,6 +20,10 @@ struct BackendJournalAPI {
   }
 
   func deleteAssessment(id: String) async throws {
-    try await client.sendWithoutResponse(path: "/api/match-assessments/\(id)", method: .delete)
+    do {
+      try await client.sendWithoutResponse(path: "/api/match-assessments/\(id)", method: .delete)
+    } catch BackendAPIError.server(status: 404, message: "not_found") {
+      return
+    }
   }
 }

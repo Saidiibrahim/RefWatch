@@ -1,7 +1,7 @@
 import Foundation
 
 @MainActor
-public protocol WorkoutSessionTracking {
+public protocol WorkoutSessionTracking: Sendable {
   func startSession(configuration: WorkoutSessionConfiguration) async throws -> WorkoutSession
   func pauseSession(id: UUID) async throws
   func resumeSession(id: UUID) async throws

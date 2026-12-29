@@ -12,7 +12,7 @@ import SwiftUI
 
 struct MatchesTabView: View {
   @EnvironmentObject private var router: AppRouter
-  @EnvironmentObject private var authController: ClerkAuthController
+  @EnvironmentObject private var authController: WorkOSAuthController
   @Environment(\.journalStore) private var journalStore
   let matchViewModel: MatchViewModel
   let historyStore: MatchHistoryStoring
@@ -95,6 +95,9 @@ struct MatchesTabView: View {
           self.path = []
           self.showingAddUpcoming = false
           return
+        }
+        if self.path.isEmpty, self.matchViewModel.restorePersistedActiveMatchSessionIfAvailable() {
+          self.path = [.timer]
         }
         // Trigger manual sync when view appears to ensure remote matches are loaded
         if let syncController = matchSyncController {

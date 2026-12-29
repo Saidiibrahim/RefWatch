@@ -9,8 +9,6 @@
 /* Begin PBXBuildFile section */
 		7BEAA61A255544BFAD7DA0CA /* RefWorkoutCore in Frameworks */ = {isa = PBXBuildFile; productRef = 18DCFE891B8C4879B96A0263 /* RefWorkoutCore */; };
 		9654C2452E78EB46001941F3 /* RefWatchCore in Frameworks */ = {isa = PBXBuildFile; productRef = 9654C2442E78EB46001941F3 /* RefWatchCore */; };
-		C1E2A1012F10000100C1E2A1 /* ClerkKit in Frameworks */ = {isa = PBXBuildFile; productRef = C1E2A1032F10000100C1E2A1 /* ClerkKit */; };
-		C1E2A1022F10000100C1E2A1 /* ClerkKitUI in Frameworks */ = {isa = PBXBuildFile; productRef = C1E2A1042F10000100C1E2A1 /* ClerkKitUI */; };
 		96AFA8252E99CE8A00334F2F /* RefWatch.docc in Sources */ = {isa = PBXBuildFile; fileRef = 96AFA8242E99CE8A00334F2F /* RefWatch.docc */; };
 		96AFA8262E99CE8A00334F2F /* RefWatch.docc in Sources */ = {isa = PBXBuildFile; fileRef = 96AFA8242E99CE8A00334F2F /* RefWatch.docc */; };
 		96BBA36C2E77BF07000A67FC /* WidgetKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 96BBA36B2E77BF07000A67FC /* WidgetKit.framework */; };
@@ -33,6 +31,8 @@
 		96FCD2112EA0C20100AB0002 /* RefWatchiOS/Core/Platform/Connectivity/AggregateDeltaAckStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 96FCD2012EA0C10100AB0002 /* RefWatchiOS/Core/Platform/Connectivity/AggregateDeltaAckStore.swift */; };
 		96FCD2122EA0C20100AB0003 /* RefWatchiOS/Core/Platform/Connectivity/AggregateDeltaCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 96FCD2022EA0C10100AB0003 /* RefWatchiOS/Core/Platform/Connectivity/AggregateDeltaCoordinator.swift */; };
 		96FEE6042E72E22A00EDD7BD /* RefWatch Watch App.app in Embed Watch Content */ = {isa = PBXBuildFile; fileRef = 964A4D712D32234A00D08376 /* RefWatch Watch App.app */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		C1E2A1012F10000100C1E2A1 /* WorkOS in Frameworks */ = {isa = PBXBuildFile; productRef = C1E2A1032F10000100C1E2A1 /* WorkOS */; };
+		C1E2A1022F10000100C1E2A1 /* WorkOSAuthKit in Frameworks */ = {isa = PBXBuildFile; productRef = C1E2A1042F10000100C1E2A1 /* WorkOSAuthKit */; };
 		D4AE10A877A7463C927BA283 /* RefWorkoutCore in Frameworks */ = {isa = PBXBuildFile; productRef = 47EA131A5D1744F5B9E3B2B9 /* RefWorkoutCore */; };
 /* End PBXBuildFile section */
 
@@ -159,6 +159,7 @@
 		9AF0AAA11D0000000000000F /* RefWatchWatchOS/Core/Protocols/PersistenceProviding.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RefWatchWatchOS/Core/Protocols/PersistenceProviding.swift; sourceTree = "<group>"; };
 		9AF0AAA11D00000000000010 /* RefWatchWatchOS/Core/Protocols/ConnectivitySyncProviding.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RefWatchWatchOS/Core/Protocols/ConnectivitySyncProviding.swift; sourceTree = "<group>"; };
 		9AF0AAA11D00000000000011 /* RefWatchWatchOS/Core/Components/TimerFaces/ProStoppageFace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RefWatchWatchOS/Core/Components/TimerFaces/ProStoppageFace.swift; sourceTree = "<group>"; };
+		C1E2A1052F10000100C1E2A1 /* RefWatchiOS/Config/WorkOS.Debug.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = RefWatchiOS/Config/WorkOS.Debug.xcconfig; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -171,11 +172,14 @@
 				Config/Config.xcconfig,
 				Config/Secrets.example.xcconfig,
 				Config/Secrets.xcconfig,
+				Config/WorkOS.Debug.xcconfig,
+				Config/WorkOS.Staging.local.xcconfig,
 				Core/AGENTS.md,
 				Core/Persistence/SwiftData/AGENTS.md,
 				Core/Platform/AI/AGENTS.md,
-				Core/Platform/Supabase/README.md,
-				Core/Platform/Supabase/migrations,
+				Core/Platform/Connectivity/AggregateDeltaAckStore.swift,
+				Core/Platform/Connectivity/AggregateDeltaApplying.swift,
+				Core/Platform/Connectivity/AggregateDeltaCoordinator.swift,
 				Core/Platform/Supabase/migrations/0000_identity.sql,
 				Core/Platform/Supabase/migrations/0001_enums_core.sql,
 				Core/Platform/Supabase/migrations/0002_enums_workout.sql,
@@ -199,9 +203,7 @@
 				Core/Platform/Supabase/migrations/0020_patch_reference_team_import_owner_resolution.sql,
 				Core/Platform/Supabase/migrations/0021_patch_reference_team_import_conflict_target.sql,
 				Core/Platform/Supabase/migrations/0022_schedule_match_sheets.sql,
-				Core/Platform/Connectivity/AggregateDeltaAckStore.swift,
-				Core/Platform/Connectivity/AggregateDeltaApplying.swift,
-				Core/Platform/Connectivity/AggregateDeltaCoordinator.swift,
+				Core/Platform/Supabase/README.md,
 				Features/AGENTS.md,
 				Info.plist,
 			);
@@ -327,8 +329,8 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				C1E2A1022F10000100C1E2A1 /* ClerkKitUI in Frameworks */,
-				C1E2A1012F10000100C1E2A1 /* ClerkKit in Frameworks */,
+				C1E2A1022F10000100C1E2A1 /* WorkOSAuthKit in Frameworks */,
+				C1E2A1012F10000100C1E2A1 /* WorkOS in Frameworks */,
 				96F51E952E68530000C27CF8 /* RefWatchCore in Frameworks */,
 				7BEAA61A255544BFAD7DA0CA /* RefWorkoutCore in Frameworks */,
 			);
@@ -401,6 +403,7 @@
 			children = (
 				96B8C0DE2E67CDA500B23EC0 /* RefWatchiOS/Config/Secrets.xcconfig */,
 				96B8C0DF2E67CDA500B23EC0 /* RefWatchiOS/Config/Config.xcconfig */,
+				C1E2A1052F10000100C1E2A1 /* RefWatchiOS/Config/WorkOS.Debug.xcconfig */,
 				96FCD2002EA0C10100AB0001 /* RefWatchiOS/Core/Platform/Connectivity/AggregateDeltaApplying.swift */,
 				96FCD2012EA0C10100AB0002 /* RefWatchiOS/Core/Platform/Connectivity/AggregateDeltaAckStore.swift */,
 				96FCD2022EA0C10100AB0003 /* RefWatchiOS/Core/Platform/Connectivity/AggregateDeltaCoordinator.swift */,
@@ -585,8 +588,8 @@
 			name = RefWatchiOS;
 			packageProductDependencies = (
 				96F51E942E68530000C27CF8 /* RefWatchCore */,
-				C1E2A1032F10000100C1E2A1 /* ClerkKit */,
-				C1E2A1042F10000100C1E2A1 /* ClerkKitUI */,
+				C1E2A1032F10000100C1E2A1 /* WorkOS */,
+				C1E2A1042F10000100C1E2A1 /* WorkOSAuthKit */,
 				18DCFE891B8C4879B96A0263 /* RefWorkoutCore */,
 			);
 			productName = RefWatchiOS;
@@ -707,7 +710,7 @@
 			packageReferences = (
 				9654C2432E78EB35001941F3 /* XCLocalSwiftPackageReference "RefWatchCore" */,
 				301489DC0AD2441AAE57AA1D /* XCLocalSwiftPackageReference "RefWorkoutCore" */,
-				C1E2A1002F10000100C1E2A1 /* XCRemoteSwiftPackageReference "clerk-ios" */,
+				C1E2A1002F10000100C1E2A1 /* XCRemoteSwiftPackageReference "workos-ios" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 964A4D6C2D32234A00D08376 /* Products */;
@@ -1260,7 +1263,7 @@
 		};
 		96B812772E67CDA500B23EC0 /* Debug */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = 96B8C0DF2E67CDA500B23EC0 /* RefWatchiOS/Config/Config.xcconfig */;
+			baseConfigurationReference = C1E2A1052F10000100C1E2A1 /* RefWatchiOS/Config/WorkOS.Debug.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
@@ -1588,12 +1591,12 @@
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCRemoteSwiftPackageReference section */
-		C1E2A1002F10000100C1E2A1 /* XCRemoteSwiftPackageReference "clerk-ios" */ = {
+		C1E2A1002F10000100C1E2A1 /* XCRemoteSwiftPackageReference "workos-ios" */ = {
 			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/clerk/clerk-ios";
+			repositoryURL = "https://github.com/workos/workos-ios";
 			requirement = {
-				kind = upToNextMajorVersion;
-				minimumVersion = 1.3.1;
+				kind = exactVersion;
+				version = 0.12.0;
 			};
 		};
 /* End XCRemoteSwiftPackageReference section */
@@ -1613,16 +1616,6 @@
 			package = 9654C2432E78EB35001941F3 /* XCLocalSwiftPackageReference "RefWatchCore" */;
 			productName = RefWatchCore;
 		};
-		C1E2A1032F10000100C1E2A1 /* ClerkKit */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = C1E2A1002F10000100C1E2A1 /* XCRemoteSwiftPackageReference "clerk-ios" */;
-			productName = ClerkKit;
-		};
-		C1E2A1042F10000100C1E2A1 /* ClerkKitUI */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = C1E2A1002F10000100C1E2A1 /* XCRemoteSwiftPackageReference "clerk-ios" */;
-			productName = ClerkKitUI;
-		};
 		96F51E922E6852D400C27CF8 /* RefWatchCore */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = RefWatchCore;
@@ -1630,6 +1623,16 @@
 		96F51E942E68530000C27CF8 /* RefWatchCore */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = RefWatchCore;
+		};
+		C1E2A1032F10000100C1E2A1 /* WorkOS */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = C1E2A1002F10000100C1E2A1 /* XCRemoteSwiftPackageReference "workos-ios" */;
+			productName = WorkOS;
+		};
+		C1E2A1042F10000100C1E2A1 /* WorkOSAuthKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = C1E2A1002F10000100C1E2A1 /* XCRemoteSwiftPackageReference "workos-ios" */;
+			productName = WorkOSAuthKit;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

@@ -8,7 +8,7 @@
 import SwiftUI
 
 struct TrendsTabView: View {
-  @EnvironmentObject private var authController: ClerkAuthController
+  @EnvironmentObject private var authController: WorkOSAuthController
 
   var body: some View {
     NavigationStack {

@@ -8,13 +8,11 @@ final class AssistantFlowUITests: XCTestCase {
     continueAfterFailure = false
     app = XCUIApplication()
     app.launchRefWatch()
+    XCTAssertTrue(app.tabBars.buttons["Assistant"].waitForExistence(timeout: 10))
   }
 
   func testAssistantTabNavigationAndStubReply() throws {
-    try ensureAssistantShellOrSkip()
-
     let assistantTab = app.tabBars.buttons["Assistant"]
-    XCTAssertTrue(assistantTab.waitForExistence(timeout: 5))
     assistantTab.tap()
 
     XCTAssertTrue(app.navigationBars["Assistant"].waitForExistence(timeout: 5))
@@ -45,8 +43,6 @@ final class AssistantFlowUITests: XCTestCase {
   }
 
   func testAssistantSendStateTogglesWithTextInput() throws {
-    try ensureAssistantShellOrSkip()
-
     app.tabBars.buttons["Assistant"].tap()
     XCTAssertTrue(app.navigationBars["Assistant"].waitForExistence(timeout: 5))
 
@@ -66,9 +62,7 @@ final class AssistantFlowUITests: XCTestCase {
     XCTAssertFalse(app.buttons["assistant.send"].waitForExistence(timeout: 2))
   }
 
-  func testAssistantAttachmentEntryPointReportsCurrentSimulatorLimitation() throws {
-    try ensureAssistantShellOrSkip()
-
+  func testAssistantAttachmentOpensPhotoPickerAndCanBeCancelled() {
     app.tabBars.buttons["Assistant"].tap()
     XCTAssertTrue(app.navigationBars["Assistant"].waitForExistence(timeout: 5))
 
@@ -79,25 +73,12 @@ final class AssistantFlowUITests: XCTestCase {
 
     plusButton.tap()
 
-    let picker = app.sheets.firstMatch
-    if picker.waitForExistence(timeout: 2) == false {
-      throw XCTSkip(
-        "No picker or image fallback surfaced. The current simulator build does not expose a testable attachment flow.")
-    }
-  }
-}
-
-private extension AssistantFlowUITests {
-  func ensureAssistantShellOrSkip() throws {
-    if app.tabBars.buttons["Assistant"].waitForExistence(timeout: 3) {
-      return
-    }
-
-    if app.tabBars.buttons["Assistant"].waitForExistence(timeout: 10) {
-      return
-    }
-
-    throw XCTSkip(
-      "Assistant UI tests require the signed-in UI-test shell. The current run did not reach the assistant tab bar.")
+    // PhotosPicker can be presented as a remote view controller without a SwiftUI sheet.
+    let closePicker = app.buttons.matching(NSPredicate(format: "label IN %@", ["Cancel", "Close"])).firstMatch
+    XCTAssertTrue(closePicker.waitForExistence(timeout: 8))
+    closePicker.tap()
+    XCTAssertTrue(closePicker.waitForNonExistence(timeout: 5))
+    XCTAssertTrue(plusButton.isHittable)
+    XCTAssertFalse(app.buttons["assistant.send"].exists)
   }
 }

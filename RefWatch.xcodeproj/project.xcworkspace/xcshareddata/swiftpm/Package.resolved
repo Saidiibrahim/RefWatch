@@ -1,31 +1,13 @@
 {
-  "originHash" : "120ca759da2ea849d54519eb7b2e183ccc085e90329bf1570f545a935509798b",
+  "originHash" : "056ce8e69e914802cf84c07ff8f74dbd8b75497a5a931dd397bca9efaf7b24a8",
   "pins" : [
     {
-      "identity" : "clerk-ios",
+      "identity" : "workos-ios",
       "kind" : "remoteSourceControl",
-      "location" : "https://github.com/clerk/clerk-ios",
+      "location" : "https://github.com/workos/workos-ios",
       "state" : {
-        "revision" : "5ea88c7344b32f8a8bff15ec98fdc437cd11c929",
-        "version" : "1.3.1"
-      }
-    },
-    {
-      "identity" : "nuke",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/kean/Nuke.git",
-      "state" : {
-        "revision" : "63a8fcbd6621340a2410bc3e9575ac97058615f4",
-        "version" : "13.0.6"
-      }
-    },
-    {
-      "identity" : "phonenumberkit",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/PhoneNumberKit/PhoneNumberKit",
-      "state" : {
-        "revision" : "ab06a8333394f4a4fb6eecca447dae0aa06c1eca",
-        "version" : "5.0.4"
+        "revision" : "e04eda483db00e2d227900dff06c2fbeb17ccac8",
+        "version" : "0.12.0"
       }
     }
   ],

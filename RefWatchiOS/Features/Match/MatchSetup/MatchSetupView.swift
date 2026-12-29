@@ -3,7 +3,6 @@
 //  RefWatchiOS
 //
 //  iOS setup form for creating and starting a match using RefWatchCore.
-//  Skeleton only — navigation is delegated via optional onStarted closure.
 //
 
 import RefWatchCore
@@ -123,7 +122,7 @@ struct MatchSetupView: View {
       penaltyRounds: initialPenaltyRounds))
   }
 
-  @EnvironmentObject private var authController: ClerkAuthController
+  @EnvironmentObject private var authController: WorkOSAuthController
 
   var body: some View {
     Group {
@@ -300,14 +299,21 @@ struct MatchSetupView: View {
         }
       }
 
-      Section {
-        Button {
-          self.startMatch()
-        } label: {
-          Label("Start Match", systemImage: "play.circle.fill")
-        }
-        .disabled(!self.isValid)
+    }
+    .safeAreaInset(edge: .bottom, spacing: 0) {
+      Button {
+        self.startMatch()
+      } label: {
+        Label("Start Match", systemImage: "play.circle.fill")
+          .font(.headline)
+          .frame(maxWidth: .infinity, minHeight: 32)
       }
+      .buttonStyle(.borderedProminent)
+      .controlSize(.large)
+      .disabled(!self.isValid || self.showKickoffFirstHalf)
+      .padding(.horizontal)
+      .padding(.vertical, 10)
+      .background(.bar)
     }
   }
 

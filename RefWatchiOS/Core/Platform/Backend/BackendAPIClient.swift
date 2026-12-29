@@ -17,19 +17,39 @@ protocol BackendHTTPTransport {
   func stream(for request: URLRequest) async throws -> BackendHTTPStream
 }
 
+private nonisolated final class RefWatchRejectsRedirects: NSObject, URLSessionTaskDelegate {
+  func urlSession(
+    _ session: URLSession,
+    task: URLSessionTask,
+    willPerformHTTPRedirection response: HTTPURLResponse,
+    newRequest request: URLRequest,
+    completionHandler: @escaping @Sendable (URLRequest?) -> Void)
+  {
+    // API requests contain a session and may carry private account data.
+    completionHandler(nil)
+  }
+}
+
 final class URLSessionBackendHTTPTransport: BackendHTTPTransport {
+  private static let redirects = RefWatchRejectsRedirects()
   private let session: URLSession
 
-  init(session: URLSession = .shared) {
-    self.session = session
+  init(protocolClasses: [AnyClass]? = nil) {
+    let configuration = URLSessionConfiguration.ephemeral
+    if let protocolClasses { configuration.protocolClasses = protocolClasses }
+    session = URLSession(configuration: configuration)
   }
 
+  deinit { session.finishTasksAndInvalidate() }
+
+  func cancel() { session.invalidateAndCancel() }
+
   func data(for request: URLRequest) async throws -> (Data, URLResponse) {
-    try await session.data(for: request)
+    try await session.data(for: request, delegate: Self.redirects)
   }
 
   func stream(for request: URLRequest) async throws -> BackendHTTPStream {
-    let (source, response) = try await session.bytes(for: request)
+    let (source, response) = try await session.bytes(for: request, delegate: Self.redirects)
     guard let httpResponse = response as? HTTPURLResponse else {
       throw BackendAPIError.invalidResponse
     }
@@ -41,7 +61,7 @@ final class URLSessionBackendHTTPTransport: BackendHTTPTransport {
           for try await byte in source {
             try Task.checkCancellation()
             buffer.append(byte)
-            if buffer.count >= 4096 {
+            if byte == 0x0A || buffer.count >= 4096 {
               continuation.yield(buffer)
               buffer.removeAll(keepingCapacity: true)
             }
@@ -64,6 +84,16 @@ final class BackendAPIClient {
   private struct ErrorEnvelope: Decodable {
     let message: String?
     let error: String?
+    let requestedAt: Date?
+
+    private enum CodingKeys: String, CodingKey { case message, error, requestedAt }
+
+    init(from decoder: Decoder) throws {
+      let fields = try decoder.container(keyedBy: CodingKeys.self)
+      message = try? fields.decode(String.self, forKey: .message)
+      error = try? fields.decode(String.self, forKey: .error)
+      requestedAt = try? fields.decode(Date.self, forKey: .requestedAt)
+    }
   }
 
   private let baseURL: URL
@@ -105,11 +135,14 @@ final class BackendAPIClient {
     let response: URLResponse
     do {
       (data, response) = try await transport.data(for: request)
+    } catch is CancellationError {
+      throw CancellationError()
     } catch let error as BackendAPIError {
       throw error
     } catch {
       throw BackendAPIError.transport(message: error.localizedDescription)
     }
+    try checkCurrentSession()
     try validate(response: response, data: data)
     do {
       return try decoder.decode(Response.self, from: data)
@@ -134,7 +167,10 @@ final class BackendAPIClient {
       accept: "application/json")
     do {
       let (data, response) = try await transport.data(for: request)
+      try checkCurrentSession()
       try validate(response: response, data: data)
+    } catch is CancellationError {
+      throw CancellationError()
     } catch let error as BackendAPIError {
       throw error
     } catch {
@@ -158,10 +194,16 @@ final class BackendAPIClient {
       accept: accept)
     do {
       let stream = try await transport.stream(for: request)
-      guard (200..<300).contains(stream.response.statusCode) else {
-        throw mapHTTPError(status: stream.response.statusCode, data: nil)
+      try checkCurrentSession()
+      let status = stream.response.statusCode
+      guard (200..<300).contains(status) else {
+        let data = status == 403 ? await boundedErrorBody(stream.bytes) : nil
+        try checkCurrentSession()
+        throw mapHTTPError(status: status, data: data)
       }
       return stream
+    } catch is CancellationError {
+      throw CancellationError()
     } catch let error as BackendAPIError {
       throw error
     } catch {
@@ -186,14 +228,19 @@ final class BackendAPIClient {
     components.queryItems = queryItems.isEmpty ? nil : queryItems
     guard let url = components.url else { throw BackendAPIError.invalidRequest }
 
+    try checkCurrentSession()
     let token: String
     do {
       token = try await tokenProvider.sessionToken()
-    } catch let error as ClerkAuthError {
-      throw BackendAPIError.localAuthenticationUnavailable(message: error.errorDescription)
+    } catch is CancellationError {
+      throw CancellationError()
+    } catch WorkOSAuthError.temporarilyUnavailable {
+      throw BackendAPIError.localAuthenticationUnavailable(
+        message: WorkOSAuthError.temporarilyUnavailable.errorDescription)
     } catch {
-      throw BackendAPIError.localAuthenticationUnavailable(message: error.localizedDescription)
+      throw BackendAPIError.unauthenticated(message: nil)
     }
+    try checkCurrentSession()
 
     var request = URLRequest(url: url)
     request.httpMethod = method.rawValue
@@ -213,6 +260,15 @@ final class BackendAPIClient {
     return request
   }
 
+  private func checkCurrentSession() throws {
+    try Task.checkCancellation()
+    do {
+      try tokenProvider.assertCurrentSession()
+    } catch {
+      throw BackendAPIError.unauthenticated(message: nil)
+    }
+  }
+
   private func validate(response: URLResponse, data: Data) throws {
     guard let response = response as? HTTPURLResponse else {
       throw BackendAPIError.invalidResponse
@@ -222,12 +278,34 @@ final class BackendAPIClient {
     }
   }
 
+  private func boundedErrorBody(_ bytes: AsyncThrowingStream<Data, Error>) async -> Data? {
+    var body = Data()
+    do {
+      for try await chunk in bytes {
+        guard chunk.count <= 16_384 - body.count else { return nil }
+        body.append(chunk)
+      }
+      return body
+    } catch {
+      return nil
+    }
+  }
+
   private func mapHTTPError(status: Int, data: Data?) -> BackendAPIError {
     let envelope = data.flatMap { try? decoder.decode(ErrorEnvelope.self, from: $0) }
     let message = envelope?.message ?? envelope?.error
     switch status {
-    case 401: return .unauthenticated(message: message)
-    case 403: return .forbidden(message: message)
+    case 401:
+      tokenProvider.handleAccountDenial(.sessionRejected)
+      return .accountDenied(.sessionRejected)
+    case 403:
+      if let code = envelope?.error,
+         let denial = BackendAccountDenial(code: code, requestedAt: envelope?.requestedAt)
+      {
+        tokenProvider.handleAccountDenial(denial)
+        return .accountDenied(denial)
+      }
+      return .forbidden(message: message)
     case 400, 409, 422: return .validation(message: message, details: data)
     default: return .server(status: status, message: message)
     }

@@ -26,6 +26,7 @@ final class ThemeManagerTests: XCTestCase {
     XCTAssertEqual(manager.variant, .highContrast)
     XCTAssertEqual(defaults.string(forKey: "theme_variant"), ThemeVariant.highContrast.rawValue)
     XCTAssertEqual(manager.theme.spacing.stackSpacing, 16)
+    XCTAssertEqual(ThemeManager(storage: defaults).variant, .highContrast)
 
     defaults.removePersistentDomain(forName: suiteName)
   }
