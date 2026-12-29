@@ -1,32 +1,13 @@
-import { drizzle } from "drizzle-orm/node-postgres";
-import { Pool, type PoolClient } from "pg";
+import { scheduledResultContracts } from "./contracts/scheduledResult";
+import { readFileSync } from "node:fs";
+import { Client, Pool, type PoolClient } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { createApp } from "../src/app";
-import * as schema from "../src/db/schema";
-import { identityReconciliationReceipts } from "../src/db/schema";
-import type { SessionVerifier } from "../src/middleware/auth";
-import {
-  EMPTY_IDENTITY_MAPPING_HASH,
-  GREENFIELD_AUTHORIZATION_DIGEST,
-  GREENFIELD_AUTHORIZATION_PROFILE,
-  GREENFIELD_ONBOARDING_MODE,
-  GREENFIELD_RECONCILIATION_PROFILE,
-  GREENFIELD_RECONCILIATION_RECEIPT_DIGEST,
-  PRODUCTION_CLERK_DOMAIN,
-  PRODUCTION_CLERK_INSTANCE_ID,
-  PRODUCTION_CLERK_ISSUER,
-} from "../src/services/identityProfiles";
-import {
-  activateIdentityReconciliationReceipt,
-  greenfieldReconciliationActivationExpectation,
-  recordClerkUserDeletion,
-} from "../src/services/userOnboarding";
+import { matchBundleInput } from "../src/routes/matches";
 import { entityMutationAdvisoryKey } from "../src/services/entityMutationVersion";
-import type { Env } from "../src/types";
-
-const clerkSubjectA = "user_local_route_a";
-const clerkSubjectB = "user_local_route_b";
-const tombstonedClerkSubject = "user_local_route_tombstoned";
+import { localDatabaseURL } from "./localDatabase";
+import { identityContracts } from "./contracts/identity";
+import { alice, bob } from "./fixtures/workos";
+import { host, startFixture, openAIAPIKey } from "./hosts/fixture";
 
 const teamA = "0190f8f4-5914-7b6c-9d6a-469a29f94201";
 const teamB = "0190f8f4-5914-7b6c-9d6a-469a29f94202";
@@ -62,111 +43,40 @@ const concurrentAssessmentA2 = "0190f8f4-5914-7b6c-9d6a-469a29f94a05";
 const monotonicCompetitionA = "0190f8f4-5914-7b6c-9d6a-469a29f94b01";
 const monotonicVenueA = "0190f8f4-5914-7b6c-9d6a-469a29f94b02";
 
-const databaseURL = validatedLocalDatabaseURL();
-const pool = new Pool({ connectionString: databaseURL, max: 12 });
-const db = drizzle(pool, { schema });
+const pool = new Pool({ connectionString: localDatabaseURL, max: 12 });
+let fixture: Awaited<ReturnType<typeof startFixture>>;
 let ownerA = "";
 let ownerB = "";
-let verifierCalls = 0;
 
-const verifySession: SessionVerifier = async (request) => {
-  verifierCalls += 1;
-  const token = request.headers.get("authorization")?.replace(/^Bearer\s+/i, "");
-  if (token === "session-a") {
-    return { clerkUserId: clerkSubjectA, clerkInstanceId: PRODUCTION_CLERK_INSTANCE_ID };
-  }
-  if (token === "session-b") {
-    return { clerkUserId: clerkSubjectB, clerkInstanceId: PRODUCTION_CLERK_INSTANCE_ID };
-  }
-  if (token === "session-tombstoned") {
-    return { clerkUserId: tombstonedClerkSubject, clerkInstanceId: PRODUCTION_CLERK_INSTANCE_ID };
-  }
-  return null;
-};
-
-const app = createApp({ sessionVerifier: verifySession });
-const env = {
-  CLERK_SECRET_KEY: "unused-local-secret",
-  CLERK_PUBLISHABLE_KEY: "unused-local-publishable-key",
-  CLERK_WEBHOOK_SIGNING_SECRET: "unused-local-webhook-secret",
-  OPENAI_API_KEY: "server-only-openai-key",
-  CLERK_INSTANCE_ID: PRODUCTION_CLERK_INSTANCE_ID,
-  CLERK_ISSUER: PRODUCTION_CLERK_ISSUER,
-  DATABASE_URL: databaseURL,
-  REFWATCH_ENV: "local-route-matrix",
-  WRITE_MODE: "enabled",
-  NEW_USER_ONBOARDING_MODE: GREENFIELD_ONBOARDING_MODE,
-  IDENTITY_RECONCILIATION_RECEIPT: GREENFIELD_RECONCILIATION_RECEIPT_DIGEST,
-  IDENTITY_RECONCILIATION_AUTHORIZATION_DIGEST: GREENFIELD_AUTHORIZATION_DIGEST,
-  CF_VERSION_METADATA: { id: "11111111-1111-4111-8111-111111111111" },
-} satisfies Env;
-
-describe("mounted authenticated routes against hermetic local Postgres", () => {
+describe(`RefWatch HTTP contracts on ${host}`, () => {
   beforeAll(async () => {
-    const initial = await pool.query("select count(*)::int as count from app_users");
-    expect(initial.rows[0]?.count).toBe(0);
-    await db.insert(identityReconciliationReceipts).values(exactGreenfieldReceipt());
-    await expect(activateIdentityReconciliationReceipt(
-      db,
-      GREENFIELD_RECONCILIATION_RECEIPT_DIGEST,
-      PRODUCTION_CLERK_INSTANCE_ID,
-      greenfieldReconciliationActivationExpectation(),
-    )).resolves.toBe(true);
+    fixture = await startFixture(pool);
   });
-
   afterAll(async () => {
-    vi.unstubAllGlobals();
+    await fixture?.close();
     await pool.end();
   });
 
-  it("fails closed before session verification when WRITE_MODE is absent", async () => {
-    const callsBefore = verifierCalls;
-    const response = await app.request("/api/teams", {
-      method: "POST",
-      headers: { Authorization: "Bearer session-a", "Content-Type": "application/json" },
-      body: "{}",
-    }, { ...env, WRITE_MODE: undefined });
-    expect(response.status).toBe(503);
-    expect(verifierCalls).toBe(callsBefore);
-    expect((await pool.query("select count(*)::int as count from app_users")).rows[0]?.count).toBe(0);
-  });
-
-  it("bootstraps a new production-bound subject once across eight mounted /api/me requests and rejects a tombstoned subject", async () => {
+  it("only resolves pre-admitted subjects, without writing on concurrent reads", async () => {
     const responses = await Promise.all(Array.from({ length: 8 }, () => requestAs("session-a", "/api/me")));
-    expect(responses.map((response) => response.status)).toEqual(Array(8).fill(200));
-    const identities = await Promise.all(responses.map((response) => response.json() as Promise<MeResponse>));
-    expect(new Set(identities.map((identity) => identity.appUserId))).toHaveLength(1);
-    expect(identities.every((identity) => identity.clerkUserId === clerkSubjectA)).toBe(true);
+    expect(responses.map(r => r.status)).toEqual(Array(8).fill(200));
+    const identities = await Promise.all(responses.map(response => response.json() as Promise<MeResponse>));
+    expect(new Set(identities.map(identity => identity.appUserId))).toHaveLength(1);
+    expect(identities.every(identity => identity.workosUserId === alice)).toBe(true);
     ownerA = identities[0]!.appUserId;
+    ownerB = (await (await requestAs("session-b", "/api/me")).json() as MeResponse).appUserId;
     expect(ownerA).toMatch(/^[0-9a-f-]{36}$/);
-
-    const ownerBResponse = await requestAs("session-b", "/api/me");
-    expect(ownerBResponse.status).toBe(200);
-    ownerB = ((await ownerBResponse.json()) as MeResponse).appUserId;
     expect(ownerB).toMatch(/^[0-9a-f-]{36}$/);
-    expect(ownerB).not.toBe(ownerA);
-
-    await recordClerkUserDeletion(db, {
-      clerkInstanceId: PRODUCTION_CLERK_INSTANCE_ID,
-      clerkUserId: tombstonedClerkSubject,
-      webhookEventId: "svix_local_route_tombstone",
-      deletedAt: new Date("2026-07-20T00:00:00.000Z"),
-    });
-    const tombstoned = await requestAs("session-tombstoned", "/api/me");
-    expect(tombstoned.status).toBe(403);
-    await expect(tombstoned.json()).resolves.toMatchObject({ error: "account_mapping_required" });
-
-    const users = await pool.query(
-      "select clerk_user_id, count(*)::int as count from app_users group by clerk_user_id order by clerk_user_id",
-    );
-    expect(users.rows).toEqual([
-      { clerk_user_id: clerkSubjectA, count: 1 },
-      { clerk_user_id: clerkSubjectB, count: 1 },
-    ]);
+    expect(ownerA).not.toBe(ownerB);
+    const denied = await requestAs("session-unadmitted", "/api/me");
+    expect(denied.status).toBe(403);
+    await expect(denied.json()).resolves.toEqual({ error: "account_mapping_required" });
+    expect((await pool.query("select workos_user_id from app_users order by workos_user_id")).rows)
+      .toEqual([{ workos_user_id: alice }, { workos_user_id: bob }]);
   });
 
   it("mounts fail-closed authentication and reads the deterministic 2026 reference catalog", async () => {
-    const missing = await app.request("/api/me", {}, env);
+    const missing = await fixture.send("/api/me");
     expect(missing.status).toBe(401);
 
     const invalid = await requestAs("not-a-session", "/api/me");
@@ -176,7 +86,7 @@ describe("mounted authenticated routes against hermetic local Postgres", () => {
     expect(mapped.status).toBe(200);
     await expect(mapped.json()).resolves.toMatchObject({
       appUserId: ownerA,
-      clerkUserId: clerkSubjectA,
+      workosUserId: alice,
       email: null,
       displayName: null,
     });
@@ -241,15 +151,17 @@ describe("mounted authenticated routes against hermetic local Postgres", () => {
   });
 
   it("serializes same-clock competition update contention with strictly monotonic versions", async () => {
-    const fixedClock = new Date("2026-07-20T04:00:00.000Z");
-    vi.setSystemTime(fixedClock);
+    const fixedClock = new Date("2099-07-20T04:00:00.000Z");
+
     const created = await postAs("session-a", "/api/competitions", {
       id: monotonicCompetitionA,
       name: "Initial monotonic competition",
     });
     expect(created.status).toBe(200);
     const initial = (await created.json()) as VersionedPayload;
-    expect(new Date(initial.updated_at).getTime()).toBe(fixedClock.getTime());
+    expect(new Date(initial.updated_at).getTime()).toBeLessThan(fixedClock.getTime());
+    // Put the persisted floor ahead of the clocks of both independent hosts.
+    await pool.query("update competitions set updated_at = $1 where id = $2", [fixedClock, monotonicCompetitionA]);
     const blocker = await holdEntityMutationLock(
       entityMutationAdvisoryKey("competition", monotonicCompetitionA));
 
@@ -291,20 +203,22 @@ describe("mounted authenticated routes against hermetic local Postgres", () => {
     } finally {
       await blocker.query("rollback").catch(() => undefined);
       blocker.release();
-      vi.useRealTimers();
+
     }
   });
 
   it("orders same-clock venue delete then resurrection contention and preserves the max payload", async () => {
-    const fixedClock = new Date("2026-07-20T04:30:00.000Z");
-    vi.setSystemTime(fixedClock);
+    const fixedClock = new Date("2099-07-20T04:30:00.000Z");
+
     const created = await postAs("session-a", "/api/venues", {
       id: monotonicVenueA,
       name: "Initial monotonic venue",
     });
     expect(created.status).toBe(200);
     const initial = (await created.json()) as VersionedPayload;
-    expect(new Date(initial.updated_at).getTime()).toBe(fixedClock.getTime());
+    expect(new Date(initial.updated_at).getTime()).toBeLessThan(fixedClock.getTime());
+    // Put the persisted floor ahead of the clocks of both independent hosts.
+    await pool.query("update venues set updated_at = $1 where id = $2", [fixedClock, monotonicVenueA]);
     const key = entityMutationAdvisoryKey("venue", monotonicVenueA);
     const blocker = await holdEntityMutationLock(key);
     const observer = await pool.connect();
@@ -365,7 +279,7 @@ describe("mounted authenticated routes against hermetic local Postgres", () => {
       blocker.release();
       await observer.query("rollback").catch(() => undefined);
       observer.release();
-      vi.useRealTimers();
+
     }
   });
 
@@ -1009,12 +923,42 @@ describe("mounted authenticated routes against hermetic local Postgres", () => {
     expect(rows.rows[0]?.owner_id).toBe(ownerA);
   });
 
+  it("distinguishes unknown paths, malformed input and oversized requests before mutation", async () => {
+    const missing = await fixture.send("/not-found");
+    expect(missing.status).toBe(404);
+    expect(missing.headers.get("Cache-Control")).toBe("no-store");
+    await expect(missing.json()).resolves.toEqual({ error: "not_found" });
+    const malformed = await requestAs("session-a", "/api/teams", { method: "POST", body: "{" });
+    expect(malformed.status).toBe(422);
+    const huge = await requestAs("session-a", "/api/matches/ingest", {
+      method: "POST", body: "a".repeat(2 * 1024 * 1024 + 1),
+    });
+    expect(huge.status).toBe(413);
+    await expect(huge.json()).resolves.toEqual({ error: "payload_too_large" });
+  });
+
+  it("bounds AI requests locally and redacts upstream errors and credentials", async () => {
+    const calls: UpstreamCall[] = [];
+    const path = "/api/assistant/responses";
+    await withStrictOpenAIStub(calls, async () => new Response("untrusted upstream detail", { status: 429 }), async () => {
+      const huge = await postAs("session-a", path, { input: "a".repeat(1_000_001) });
+      expect(huge.status).toBe(422);
+      expect(calls).toHaveLength(0);
+      const error = await postAs("session-a", path, { input: "hello" });
+      expect(error.status).toBe(502);
+      expect(error.headers.get("Cache-Control")).toBe("no-store");
+      await expect(error.json()).resolves.toEqual({
+        error: "upstream_error", message: "OpenAI request failed", upstreamStatus: 429,
+      });
+    });
+  });
+
   it("mounts assistant SSE with a strict local upstream stub and keeps the server key out of the request body", async () => {
     const calls: UpstreamCall[] = [];
     await withStrictOpenAIStub(calls, async (_url, init) => {
       const headers = new Headers(init?.headers);
       const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
-      expect(headers.get("authorization")).toBe(`Bearer ${env.OPENAI_API_KEY}`);
+      expect(headers.get("authorization")).toBe(`Bearer ${openAIAPIKey}`);
       expect(headers.get("authorization")).not.toContain("session-a");
       expect(body).toMatchObject({
         model: "gpt-5.4-mini",
@@ -1022,7 +966,7 @@ describe("mounted authenticated routes against hermetic local Postgres", () => {
         stream: true,
         store: false,
       });
-      expect(JSON.stringify(body)).not.toContain(env.OPENAI_API_KEY);
+      expect(JSON.stringify(body)).not.toContain(openAIAPIKey);
       return new Response("event: response.output_text.delta\ndata: {\"delta\":\"hello\"}\n\n", {
         status: 200,
         headers: { "Content-Type": "text/event-stream", "x-request-id": "req_local_assistant" },
@@ -1051,11 +995,11 @@ describe("mounted authenticated routes against hermetic local Postgres", () => {
         store: boolean;
         input: Array<{ content: Array<Record<string, unknown>> }>;
       };
-      expect(headers.get("authorization")).toBe(`Bearer ${env.OPENAI_API_KEY}`);
+      expect(headers.get("authorization")).toBe(`Bearer ${openAIAPIKey}`);
       expect(body.stream).toBe(false);
       expect(body.store).toBe(false);
       expect(body.input[0]?.content.some((part) => part.type === "input_image")).toBe(true);
-      expect(JSON.stringify(body)).not.toContain(env.OPENAI_API_KEY);
+      expect(JSON.stringify(body)).not.toContain(openAIAPIKey);
       const structured = {
         extractedTeamName: "Owner A Team",
         warnings: [],
@@ -1094,10 +1038,110 @@ describe("mounted authenticated routes against hermetic local Postgres", () => {
     expect(calls.map((call) => call.url)).toEqual(["https://api.openai.com/v1/responses"]);
   });
 
+  it("recovers lost acknowledgements using two iOS repository uploads", async () => {
+    const original = wireAttempt(1);
+    const retry = wireAttempt(2);
+    const first = matchBundleInput.parse(JSON.parse(original));
+    const second = matchBundleInput.parse(JSON.parse(retry));
+    const id = first.match.id.toLowerCase();
+    expect(first.match.scheduled_match_id).toBeUndefined();
+    expect(second.match).toEqual(first.match);
+    expect(second.events).toEqual(first.events);
+    expect(second.metrics).toEqual(first.metrics);
+    expect(second.periods.map(p => p.id)).not.toEqual(first.periods.map(p => p.id));
+    expect(second.periods.map(({ id, ...rest }) => rest)).toEqual(first.periods.map(({ id, ...rest }) => rest));
+    const send = (body: string) => requestAs("session-a", "/api/matches/ingest", {
+      method: "POST", body,
+      headers: { "Content-Type": "application/json", "Idempotency-Key": first.match.id },
+    });
+    const read = async (token: string) => {
+      const result = await requestAs(token, "/api/matches?updatedAfter=1970-01-01T00:00:00Z");
+      expect(result.status).toBe(200);
+      return (await result.json() as MatchEnvelope[]).filter(row => row.match.id === id);
+    };
+    // Discard the receipt after commit. Use an independent collection pull as evidence.
+    expect((await send(original)).status).toBe(200);
+    const committed = await read("session-a");
+    expect(committed).toHaveLength(1);
+    const saved = committed[0]!;
+    expect(saved.match).toMatchObject({
+      owner_id: ownerA, home_score: 1, away_score: 0, scheduled_match_id: null,
+    });
+    expect(saved.periods.map(p => p.index).sort()).toEqual([1, 2]);
+    expect(saved.events.map(e => e.id).sort()).toEqual(first.events.map(e => e.id.toLowerCase()).sort());
+    expect(saved.events.map(e => e.event_type).sort()).toEqual(["card_yellow", "goal", "substitution", "substitution"]);
+    expect(saved.metrics).toMatchObject({ owner_id: ownerA, total_goals: 1, yellow_cards: 1, home_substitutions: 2 });
+    const replay = await send(original);
+    expect(replay.status).toBe(200);
+    await expect(replay.json()).resolves.toMatchObject({ updated_at: saved.match.updated_at });
+    // Frozen beta.4 uploads differ only in object order and generated period IDs.
+    const reordered = JSON.stringify(Object.fromEntries(Object.entries(JSON.parse(original)).reverse()));
+    const changedPeriods = JSON.parse(original);
+    changedPeriods.periods.forEach((p: { id: string }, i: number) => { p.id = second.periods[i]!.id; });
+    for (const body of [retry, JSON.stringify(changedPeriods), reordered]) {
+      const recovered = await send(body);
+      expect(recovered.status).toBe(200);
+      await expect(recovered.json()).resolves.toEqual({ match_id: id, updated_at: saved.match.updated_at });
+    }
+    const after = await read("session-a");
+    expect(after).toHaveLength(1);
+    expect(after[0]!.match).toEqual(saved.match);
+    expect(after[0]!.metrics).toEqual(saved.metrics);
+    for (const field of ["events", "periods"] as const) {
+      const byID = (rows: MatchEnvelope[]) => [...rows[0]![field]].sort((a, b) => String(a.id).localeCompare(String(b.id)));
+      expect(byID(after)).toEqual(byID(committed));
+    }
+    // Equal-time substitutions retain their input order.
+    const order = (rows: MatchEnvelope[]) => rows[0]!.events.map(e =>
+      first.events.findIndex(input => input.id.toLowerCase() === e.id));
+    expect(order(committed)).toEqual([0, 1, 2, 3]);
+    expect(order(after)).toEqual(order(committed));
+    expect(await read("session-b")).toEqual([]);
+  });
+
+  if (host === "routes") it("measures schedule and standalone match inserts on fresh request connections", async () => {
+    const me = await requestAs("session-a", "/api/me");
+    expect(me.status).toBe(200);
+    const owner = (await me.json() as MeResponse).appUserId;
+    const source = matchBundleInput.parse(JSON.parse(wireAttempt(1)));
+    const query = vi.spyOn(Client.prototype, "query");
+    try {
+      for (const route of ["/api/scheduled-matches", "/api/matches/ingest"]) {
+        const samples = [];
+        for (let i = 0; i < 11; i++) {
+          const id = crypto.randomUUID();
+          const isMatch = route === "/api/matches/ingest";
+          const body = isMatch ? {
+            match: { ...source.match, id, owner_id: owner },
+            periods: source.periods.map(p => ({ ...p, id: crypto.randomUUID(), match_id: id })),
+            events: source.events.map(e => {
+              const eventID = crypto.randomUUID();
+              return { ...e, id: eventID, match_id: id, payload: { ...(e.payload as object), id: eventID } };
+            }),
+            metrics: { ...source.metrics, match_id: id, owner_id: owner },
+          } : { id, home_team_name: "Home", away_team_name: "Away", kickoff_at: "2026-07-20T10:00:00Z" };
+          query.mockClear();
+          const start = performance.now();
+          const response = await postAs("session-a", route, body, isMatch ? { "Idempotency-Key": id } : {});
+          const receipt = await response.json() as { id?: string; match_id?: string };
+          const ms = performance.now() - start;
+          expect(response.status).toBe(200);
+          expect(receipt.match_id ?? receipt.id).toBe(id);
+          expect(query.mock.calls.length).toBeGreaterThan(0);
+          samples.push({ statements: query.mock.calls.length, ms: Number(ms.toFixed(3)) });
+        }
+        console.info("Successor", route, JSON.stringify(samples));
+      }
+    } finally {
+      query.mockRestore();
+    }
+  });
+
+  scheduledResultContracts(pool, () => fixture);
+  identityContracts(pool, () => fixture);
+
   it("completes normal mounted writes without any ledger runtime binding or outbox delivery", async () => {
-    expect(env).not.toHaveProperty("MUTATION_LEDGER");
-    expect(env).not.toHaveProperty("MUTATION_LEDGER_QUEUE");
-    expect(env).not.toHaveProperty("MUTATION_LEDGER_ENCRYPTION_KEY");
+
     const counts = await pool.query(`
       select
         (select count(*)::int from mutation_ledger_epochs where status in ('open', 'frozen')) as active_epochs,
@@ -1112,10 +1156,14 @@ describe("mounted authenticated routes against hermetic local Postgres", () => {
   });
 });
 
+function wireAttempt(attempt: 1 | 2) {
+  return readFileSync(new URL(`./fixtures/refwatch-synthetic-attempt-${attempt}.json`, import.meta.url), "utf8");
+}
+
 function requestAs(token: string, path: string, init: RequestInit = {}) {
   const headers = new Headers(init.headers);
-  headers.set("Authorization", `Bearer ${token}`);
-  return app.request(path, { ...init, headers }, env);
+  headers.set("Authorization", `Bearer ${fixture.session(token)}`);
+  return fixture.send(path, { ...init, headers });
 }
 
 function postAs(
@@ -1378,25 +1426,6 @@ function assessmentBody(input: {
   };
 }
 
-function exactGreenfieldReceipt() {
-  const recordedAt = new Date("2026-07-20T00:00:00.000Z");
-  return {
-    receiptDigest: GREENFIELD_RECONCILIATION_RECEIPT_DIGEST,
-    clerkInstanceId: PRODUCTION_CLERK_INSTANCE_ID,
-    reconciliationProfile: GREENFIELD_RECONCILIATION_PROFILE,
-    authorizationProfile: GREENFIELD_AUTHORIZATION_PROFILE,
-    authorizationDigest: GREENFIELD_AUTHORIZATION_DIGEST,
-    clerkIssuer: PRODUCTION_CLERK_ISSUER,
-    clerkDomain: PRODUCTION_CLERK_DOMAIN,
-    snapshotCapturedAt: recordedAt,
-    legacyMappingCount: 0,
-    excludedAuthCount: 0,
-    mappingHash: EMPTY_IDENTITY_MAPPING_HASH,
-    status: "verified",
-    reviewedAt: recordedAt,
-  };
-}
-
 interface UpstreamCall {
   url: string;
   init?: RequestInit;
@@ -1407,24 +1436,16 @@ async function withStrictOpenAIStub(
   handler: (url: string, init?: RequestInit) => Promise<Response>,
   work: () => Promise<void>,
 ) {
-  const stub = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
-    const url = typeof input === "string"
-      ? input
-      : input instanceof URL
-        ? input.toString()
-        : input.url;
-    if (url !== "https://api.openai.com/v1/responses") {
-      throw new Error(`Unexpected network request: ${url}`);
-    }
-    calls.push({ url, init });
-    return handler(url, init);
+  fixture.intercept(async (request) => {
+    const init = { headers: request.headers, method: request.method, body: await request.text() };
+    calls.push({ url: request.url, init });
+    return handler(request.url, init);
   });
-  vi.stubGlobal("fetch", stub);
   try {
     await work();
-    expect(stub).toHaveBeenCalledTimes(1);
+    expect(calls).toHaveLength(1);
   } finally {
-    vi.unstubAllGlobals();
+    fixture.intercept();
   }
 }
 
@@ -1463,7 +1484,7 @@ function findByID(rows: Array<Record<string, unknown>>, id: string): Record<stri
 
 interface MeResponse {
   appUserId: string;
-  clerkUserId: string;
+  workosUserId: string;
 }
 
 interface VersionedPayload {
@@ -1501,21 +1522,4 @@ interface AssessmentRow {
   rating: number | null;
   deleted_at?: string | null;
   updated_at: string;
-}
-
-function validatedLocalDatabaseURL(): string {
-  const value = process.env.REFWATCH_LOCAL_ROUTE_DATABASE_URL;
-  if (!value || process.env.REFWATCH_ALLOW_LOCAL_ROUTE_TESTS !== "1") {
-    throw new Error("Local route tests require the hermetic runner and explicit opt-in");
-  }
-  const parsed = new URL(value);
-  if (
-    parsed.protocol !== "postgresql:"
-    || parsed.hostname !== "127.0.0.1"
-    || parsed.pathname !== "/refwatch_local_routes"
-    || parsed.searchParams.get("sslmode") !== "disable"
-  ) {
-    throw new Error("Local route tests refuse non-loopback or unexpected databases");
-  }
-  return value;
 }

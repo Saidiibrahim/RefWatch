@@ -1,34 +1,56 @@
 import { describe, expect, it } from "vitest";
-import { app } from "../src/index";
-import type { Env } from "../src/types";
+import worker from "../src/index";
 
-describe("public routes", () => {
-  it("exposes health without authentication or database access", async () => {
-    const response = await app.request("/health", {}, { REFWATCH_ENV: "test" } as Env);
+const id = "0190f8f4-5914-7b6c-9d6a-469a29f92f22";
+const bindings = {
+  REFWATCH_ENV: "staging",
+  CF_VERSION_METADATA: { id, tag: "", timestamp: "" },
+};
+
+describe("public Worker routes", () => {
+  it("exposes the served release on health without auth or database access", async () => {
+    const response = await worker.fetch(new Request("http://localhost/health"), bindings);
     expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
     await expect(response.json()).resolves.toEqual({
       status: "ok",
-      environment: "test",
-      worker_version_id: "unknown",
+      environment: "staging",
+      worker_version_id: id,
     });
   });
 
-  it("fails readiness without exposing database errors when no binding exists", async () => {
-    const response = await app.request("/health/ready", {}, {} as Env);
+  it("fails closed before route handling without version metadata", async () => {
+    const response = await worker.fetch(new Request("http://localhost/health"), {
+      REFWATCH_ENV: "staging",
+    });
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toEqual({ status: "not_ready" });
+  });
+
+  it("rejects unknown deployment environments", async () => {
+    const response = await worker.fetch(new Request("http://localhost/health"), {
+      ...bindings,
+      REFWATCH_ENV: "production-typo",
+    });
+    expect(response.status).toBe(503);
+  });
+
+  it("fails readiness without Hyperdrive and retains the served release id", async () => {
+    const response = await worker.fetch(new Request("http://localhost/health/ready"), bindings);
     expect(response.status).toBe(503);
     await expect(response.json()).resolves.toEqual({
       status: "not_ready",
+      access_mode: "closed",
       database: "unavailable",
+      worker_version_id: id,
     });
   });
 
-  it("does not expose protected routes without a bearer token", async () => {
-    const response = await app.request("/api/me", {}, {} as Env);
-    expect(response.status).toBe(401);
-  });
-
-  it("protects the reference catalog behind Clerk authentication", async () => {
-    const response = await app.request("/api/reference-catalog/teams?seasonYear=2026", {}, {} as Env);
-    expect(response.status).toBe(401);
-  });
+  it.each(["/api/me", "/api/reference-catalog/teams?seasonYear=2026"])(
+    "rejects unauthenticated reads at %s",
+    async (path) => {
+      const response = await worker.fetch(new Request("http://localhost" + path), bindings);
+      expect(response.status).toBe(401);
+    },
+  );
 });

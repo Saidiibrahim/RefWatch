@@ -1,3 +1,5 @@
+import { accountWrite } from "./accountWrite";
+import { readSyncJson } from "../utils/boundedJson";
 import { and, eq, gte, isNull } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
@@ -6,8 +8,6 @@ import type { Env, Variables } from "../types";
 import { snakeCaseJSON } from "../utils/json";
 import { parseISODate } from "../utils/dates";
 import { lockAndVersionEntity } from "../services/entityMutationVersion";
-import { httpMutationContext } from "../services/mutationContext";
-import { withMutation } from "../services/mutationLedger";
 
 const input = z.object({
   id: z.uuid(), owner_id: z.string().optional(), home_team_name: z.string().min(1), away_team_name: z.string().min(1),
@@ -31,12 +31,12 @@ scheduledMatchRoutes.get("/", async (c) => {
 });
 
 scheduledMatchRoutes.post("/", async (c) => {
-  const parsed = input.safeParse(await c.req.json().catch(() => null));
+  const parsed = input.safeParse(await readSyncJson(c.req.raw));
   if (!parsed.success) return c.json({ error: "validation_error", details: parsed.error.flatten() }, 422);
   const p = parsed.data; const ownerId = c.get("auth").appUserId;
   const invalidReference = await findForeignScheduleReference(c.get("db"), ownerId, p);
   if (invalidReference) return c.json({ error: "forbidden_reference", field: invalidReference }, 403);
-  const row = await withMutation(c.get("db"), httpMutationContext(c, "/api/scheduled-matches"), async (tx) => {
+  const row = await accountWrite(c, async (tx) => {
     const version = await lockAndVersionEntity(tx, "scheduled-match", p.id, async (id) => {
       const [existing] = await tx.select({
         ownerId: scheduledMatches.ownerId,
@@ -81,7 +81,7 @@ async function findForeignScheduleReference(db: Variables["db"], ownerId: string
 
 scheduledMatchRoutes.delete("/:id", async (c) => {
   const id = z.uuid().safeParse(c.req.param("id")); if (!id.success) return c.json({ error: "invalid_id" }, 422);
-  const rows = await withMutation(c.get("db"), httpMutationContext(c, "/api/scheduled-matches/:id"), async (tx) => {
+  const rows = await accountWrite(c, async (tx) => {
     const version = await lockAndVersionEntity(tx, "scheduled-match", id.data, async (normalizedId) => {
       const [existing] = await tx.select({
         ownerId: scheduledMatches.ownerId,

@@ -20,6 +20,19 @@ describe("match ingest contract", () => {
     expect(result.success).toBe(false);
   });
 
+  it("keeps the explicit match version and normalizes UUID casing", () => {
+    const match = {
+      id: id.toUpperCase(), completed_at: "2026-07-14T00:00:00.000Z", number_of_periods: 2,
+      home_team_name: "Home", away_team_name: "Away", penalty_initial_rounds: 5, home_score: 1, away_score: 0,
+    };
+    expect(matchBundleInput.parse({ match, base_updated_at: null })).toMatchObject({
+      match: { id }, base_updated_at: null,
+    });
+    const base = "2026-07-14T00:00:00.123Z";
+    expect(matchBundleInput.parse({ match, base_updated_at: base }).base_updated_at).toBe(base);
+    expect(matchBundleInput.safeParse({ match, base_updated_at: "2026-07-14" }).success).toBe(false);
+  });
+
   it("preserves optional event team references", () => {
     const result = matchBundleInput.safeParse({
       match: { id, completed_at: "2026-07-14T00:00:00.000Z", number_of_periods: 2, home_team_name: "Home", away_team_name: "Away", penalty_initial_rounds: 5, home_score: 1, away_score: 0 },

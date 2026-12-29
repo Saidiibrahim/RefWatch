@@ -1,3 +1,5 @@
+import { accountWrite } from "./accountWrite";
+import { readSyncJson } from "../utils/boundedJson";
 import { and, eq, gte, inArray, isNull, notInArray, sql } from "drizzle-orm";
 import { Hono, type Context } from "hono";
 import { z } from "zod";
@@ -10,8 +12,6 @@ import {
   normalizeEntityMutationId,
   type EntityMutationNamespace,
 } from "../services/entityMutationVersion";
-import { httpMutationContext } from "../services/mutationContext";
-import { withMutation } from "../services/mutationLedger";
 
 const member = z.object({ id: z.uuid(), team_id: z.uuid(), display_name: z.string().min(1), jersey_number: z.string().nullable().optional(), role: z.string().nullable().optional(), position: z.string().nullable().optional(), notes: z.string().nullable().optional(), created_at: z.iso.datetime().optional() });
 const official = z.object({ id: z.uuid(), team_id: z.uuid(), display_name: z.string().min(1), role: z.string().min(1), phone: z.string().nullable().optional(), email: z.string().nullable().optional(), created_at: z.iso.datetime().optional() });
@@ -33,22 +33,29 @@ libraryRoutes.get("/teams", async (c) => {
   const ownerId = c.get("auth").appUserId; let after: Date | undefined;
   try { after = parseISODate(c.req.query("updatedAfter")); } catch { return c.json({ error: "invalid_updated_after" }, 422); }
   const filters = [eq(teams.ownerId, ownerId)]; if (after) filters.push(gte(teams.updatedAt, after)); else filters.push(isNull(teams.deletedAt));
-  const teamRows = await c.get("db").select().from(teams).where(and(...filters)).orderBy(teams.updatedAt);
-  if (!teamRows.length) return c.json([]);
-  const ids = teamRows.map((row) => row.id);
-  // connectDatabase intentionally gives each request one pg Client. Keep its
-  // queries sequential; concurrent client.query calls are deprecated and will
-  // be removed in pg 9.
-  const members = await c.get("db").select().from(teamMembers).where(inArray(teamMembers.teamId, ids));
-  const officials = await c.get("db").select().from(teamOfficials).where(inArray(teamOfficials.teamId, ids));
-  const tags = await c.get("db").select().from(teamTags).where(inArray(teamTags.teamId, ids));
-  return c.json(snakeCaseJSON(teamRows.map((team) => ({
-    team, members: members.filter((x) => x.teamId === team.id), officials: officials.filter((x) => x.teamId === team.id), tags: tags.filter((x) => x.teamId === team.id),
-  }))));
+  // A roster replacement must never appear half-applied to a syncing device.
+  const bundles = await c.get("db").transaction(async (tx) => {
+    const rows = await tx.select().from(teams).where(and(...filters)).orderBy(teams.updatedAt, teams.id);
+    if (!rows.length) return [];
+    const ids = rows.map((team) => team.id);
+    const members = await tx.select().from(teamMembers).where(inArray(teamMembers.teamId, ids));
+    const officials = await tx.select().from(teamOfficials).where(inArray(teamOfficials.teamId, ids));
+    const tags = await tx.select().from(teamTags).where(inArray(teamTags.teamId, ids));
+    const membersByTeam = Map.groupBy(members, (row) => row.teamId);
+    const officialsByTeam = Map.groupBy(officials, (row) => row.teamId);
+    const tagsByTeam = Map.groupBy(tags, (row) => row.teamId);
+    return rows.map((team) => ({
+      team,
+      members: membersByTeam.get(team.id) ?? [],
+      officials: officialsByTeam.get(team.id) ?? [],
+      tags: tagsByTeam.get(team.id) ?? [],
+    }));
+  }, { isolationLevel: "repeatable read", accessMode: "read only" });
+  return c.json(snakeCaseJSON(bundles));
 });
 
 libraryRoutes.post("/teams", async (c) => {
-  const parsed = teamInput.safeParse(await c.req.json().catch(() => null)); if (!parsed.success) return c.json({ error: "validation_error", details: parsed.error.flatten() }, 422);
+  const parsed = teamInput.safeParse(await readSyncJson(c.req.raw)); if (!parsed.success) return c.json({ error: "validation_error", details: parsed.error.flatten() }, 422);
   const p = parsed.data; const ownerId = c.get("auth").appUserId; const teamId = normalizeUUID(p.team.id);
   if ([...p.members, ...p.officials].some((x) => normalizeUUID(x.team_id) !== teamId)) return c.json({ error: "nested_team_mismatch" }, 422);
   if (hasDuplicates(p.members.map((member) => member.id)) || hasDuplicates(p.officials.map((official) => official.id))) {
@@ -56,7 +63,7 @@ libraryRoutes.post("/teams", async (c) => {
   }
   let row: typeof teams.$inferSelect | null;
   try {
-    row = await withMutation(c.get("db"), httpMutationContext(c, "/api/teams"), async (tx) => {
+    row = await accountWrite(c, async (tx) => {
       const version = await lockAndVersionEntity(tx, "team", teamId, async (id) => {
         const [existing] = await tx.select({
           ownerId: teams.ownerId,
@@ -176,14 +183,14 @@ libraryRoutes.post("/teams", async (c) => {
   return c.json(snakeCaseJSON({ updated_at: row?.updatedAt ?? new Date() }));
 });
 
-libraryRoutes.delete("/teams/:id", async (c) => softDelete(c, teams, c.req.param("id"), "/api/teams/:id"));
+libraryRoutes.delete("/teams/:id", async (c) => softDelete(c, teams, c.req.param("id")));
 
 const competitionInput = z.object({ id: z.uuid(), owner_id: z.string().optional(), name: z.string().min(1), level: z.string().nullable().optional() });
 libraryRoutes.get("/competitions", async (c) => listSimple(c, competitions));
 libraryRoutes.post("/competitions", async (c) => {
-  const parsed = competitionInput.safeParse(await c.req.json().catch(() => null)); if (!parsed.success) return c.json({ error: "validation_error", details: parsed.error.flatten() }, 422);
+  const parsed = competitionInput.safeParse(await readSyncJson(c.req.raw)); if (!parsed.success) return c.json({ error: "validation_error", details: parsed.error.flatten() }, 422);
   const p = parsed.data; const ownerId = c.get("auth").appUserId;
-  const row = await withMutation(c.get("db"), httpMutationContext(c, "/api/competitions"), async (tx) => {
+  const row = await accountWrite(c, async (tx) => {
     const version = await lockAndVersionEntity(tx, "competition", p.id, async (id) => {
       const [existing] = await tx.select({
         ownerId: competitions.ownerId,
@@ -202,7 +209,7 @@ libraryRoutes.post("/competitions", async (c) => {
   });
   return row ? c.json(snakeCaseJSON(row)) : c.json({ error: "forbidden" }, 403);
 });
-libraryRoutes.delete("/competitions/:id", async (c) => softDelete(c, competitions, c.req.param("id"), "/api/competitions/:id"));
+libraryRoutes.delete("/competitions/:id", async (c) => softDelete(c, competitions, c.req.param("id")));
 
 const coordinate = (minimum: number, maximum: number) => z.preprocess(
   (value) => typeof value === "string" && value.trim() !== "" ? Number(value) : value,
@@ -211,9 +218,9 @@ const coordinate = (minimum: number, maximum: number) => z.preprocess(
 const venueInput = z.object({ id: z.uuid(), owner_id: z.string().optional(), name: z.string().min(1), city: z.string().nullable().optional(), country: z.string().nullable().optional(), latitude: coordinate(-90, 90), longitude: coordinate(-180, 180) });
 libraryRoutes.get("/venues", async (c) => listSimple(c, venues));
 libraryRoutes.post("/venues", async (c) => {
-  const parsed = venueInput.safeParse(await c.req.json().catch(() => null)); if (!parsed.success) return c.json({ error: "validation_error", details: parsed.error.flatten() }, 422);
+  const parsed = venueInput.safeParse(await readSyncJson(c.req.raw)); if (!parsed.success) return c.json({ error: "validation_error", details: parsed.error.flatten() }, 422);
   const p = parsed.data; const ownerId = c.get("auth").appUserId;
-  const row = await withMutation(c.get("db"), httpMutationContext(c, "/api/venues"), async (tx) => {
+  const row = await accountWrite(c, async (tx) => {
     const version = await lockAndVersionEntity(tx, "venue", p.id, async (id) => {
       const [existing] = await tx.select({
         ownerId: venues.ownerId,
@@ -232,7 +239,7 @@ libraryRoutes.post("/venues", async (c) => {
   });
   return row ? c.json(snakeCaseJSON(row)) : c.json({ error: "forbidden" }, 403);
 });
-libraryRoutes.delete("/venues/:id", async (c) => softDelete(c, venues, c.req.param("id"), "/api/venues/:id"));
+libraryRoutes.delete("/venues/:id", async (c) => softDelete(c, venues, c.req.param("id")));
 
 type SimpleTable = typeof competitions | typeof venues;
 type APIContext = Context<{ Bindings: Env; Variables: Variables }>;
@@ -242,10 +249,10 @@ async function listSimple(c: APIContext, table: SimpleTable) {
   return c.json(snakeCaseJSON(await c.get("db").select().from(table).where(and(...filters)).orderBy(table.updatedAt)));
 }
 
-async function softDelete(c: APIContext, table: typeof teams | SimpleTable, rawId: string, routeTemplate: string) {
+async function softDelete(c: APIContext, table: typeof teams | SimpleTable, rawId: string) {
   const id = z.uuid().safeParse(rawId); if (!id.success) return c.json({ error: "invalid_id" }, 422);
   const namespace = simpleEntityNamespace(table);
-  const rows = await withMutation(c.get("db"), httpMutationContext(c, routeTemplate), async (tx) => {
+  const rows = await accountWrite(c, async (tx) => {
     const version = await lockAndVersionEntity(tx, namespace, id.data, async (normalizedId) => {
       const [existing] = await tx.select({
         ownerId: table.ownerId,

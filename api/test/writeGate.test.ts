@@ -1,18 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { app } from "../src/index";
-import { writesAreDisabled } from "../src/middleware/writeGate";
-import type { Env } from "../src/types";
+import worker from "../src/index";
+
+const bindings = {
+  REFWATCH_ENV: "staging",
+  CF_VERSION_METADATA: { id: "0190f8f4-5914-7b6c-9d6a-469a29f92f22", tag: "", timestamp: "" },
+};
 
 describe("emergency write gate", () => {
-  it("permits writes only for the exact normalized enabled value", () => {
-    expect(writesAreDisabled({})).toBe(true);
-    expect(writesAreDisabled({ WRITE_MODE: "enabled" })).toBe(false);
-    expect(writesAreDisabled({ WRITE_MODE: " ENABLED " })).toBe(false);
-    expect(writesAreDisabled({ WRITE_MODE: "" })).toBe(true);
-    expect(writesAreDisabled({ WRITE_MODE: " DISABLED " })).toBe(true);
-    expect(writesAreDisabled({ WRITE_MODE: "disable-typo" })).toBe(true);
-  });
-
   it.each([
     ["POST", "/api/matches/ingest"],
     ["DELETE", "/api/matches/0190f8f4-5914-7b6c-9d6a-469a29f93301"],
@@ -28,44 +22,52 @@ describe("emergency write gate", () => {
     ["DELETE", "/api/venues/0190f8f4-5914-7b6c-9d6a-469a29f93301"],
     ["POST", "/api/assistant/responses"],
     ["POST", "/api/match-sheet/parse"],
-    ["POST", "/webhooks/clerk"],
   ])("fails closed before auth or route handling when WRITE_MODE is missing for %s %s", async (method, path) => {
-    const response = await app.request(path, { method }, {} as Env);
-    expect(response.status).toBe(503);
-    await expect(response.json()).resolves.toEqual({ error: "writes_temporarily_disabled" });
-  });
-
-  it("rejects API mutations before authentication or database access", async () => {
-    const response = await app.request("/api/matches", { method: "POST" }, {
-      WRITE_MODE: "disabled",
-    } as Env);
-
+    const response = await worker.fetch(new Request("http://localhost" + path, { method }), bindings);
     expect(response.status).toBe(503);
     expect(response.headers.get("Cache-Control")).toBe("no-store");
     expect(response.headers.get("Retry-After")).toBe("300");
     await expect(response.json()).resolves.toEqual({ error: "writes_temporarily_disabled" });
   });
 
-  it("rejects webhook mutations while the write gate is active", async () => {
-    const response = await app.request("/webhooks/clerk", { method: "POST" }, {
-      WRITE_MODE: "disabled",
-    } as Env);
+  it.each([" ENABLED ", "DISABLED", "disable-typo", ""])("denies WRITE_MODE %j", async (mode) => {
+    const response = await worker.fetch(
+      new Request("http://localhost/api/matches/ingest", { method: "POST" }),
+      { ...bindings, WRITE_MODE: mode },
+    );
     expect(response.status).toBe(503);
   });
 
-  it("keeps health and protected read paths available", async () => {
-    const env = { WRITE_MODE: "disabled", REFWATCH_ENV: "test" } as Env;
-    const health = await app.request("/health", {}, env);
-    const protectedRead = await app.request("/api/me", {}, env);
-
+  it("keeps health and protected reads available", async () => {
+    const health = await worker.fetch(new Request("http://localhost/health"), bindings);
+    const protectedRead = await worker.fetch(new Request("http://localhost/api/me"), bindings);
     expect(health.status).toBe(200);
     expect(protectedRead.status).toBe(401);
   });
 
-  it("allows mutations to reach normal authentication when enabled", async () => {
-    const response = await app.request("/api/matches", { method: "POST" }, {
-      WRITE_MODE: "enabled",
-    } as Env);
+  it("allows mutations to reach authentication when explicitly enabled", async () => {
+    const response = await worker.fetch(
+      new Request("http://localhost/api/matches/ingest", { method: "POST" }),
+      { ...bindings, WRITE_MODE: "enabled" },
+    );
     expect(response.status).toBe(401);
+  });
+
+  it("keeps the lifecycle stopped unless configured with a signing secret", async () => {
+    const response = await worker.fetch(
+      new Request("http://localhost/webhooks/workos", { method: "POST" }),
+      { ...bindings, WORKOS_EVENTS_MODE: "enabled" },
+    );
+    expect(response.status).toBe(503);
+    expect(response.headers.get("Retry-After")).toBe("300");
+    await expect(response.json()).resolves.toEqual({ error: "lifecycle_temporarily_disabled" });
+  });
+
+  it("evaluates webhook signatures with product writes disabled and lifecycle enabled", async () => {
+    const response = await worker.fetch(
+      new Request("http://localhost/webhooks/workos", { method: "POST" }),
+      { ...bindings, WORKOS_EVENTS_MODE: "enabled", WORKOS_WEBHOOK_SECRET: "test-signing-secret" },
+    );
+    expect(response.status).toBe(400);
   });
 });

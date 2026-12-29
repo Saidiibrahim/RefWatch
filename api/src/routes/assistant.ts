@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import type { Env, Variables } from "../types";
+import { PayloadTooLargeError, readBoundedJson } from "../utils/boundedJson";
 
 const contentPart = z.discriminatedUnion("type", [
   z.object({
@@ -38,7 +39,16 @@ const MAX_OPENAI_BODY_BYTES = 1_000_000;
 export const assistantRoutes = new Hono<{ Bindings: Env; Variables: Variables }>();
 
 assistantRoutes.post("/responses", async (c) => {
-  const parsed = requestSchema.safeParse(await c.req.json().catch(() => null));
+  let request: unknown;
+  try {
+    request = await readBoundedJson(c.req.raw, MAX_OPENAI_BODY_BYTES);
+  } catch (error) {
+    if (error instanceof PayloadTooLargeError) {
+      return c.json({ error: "payload_too_large", message: "Assistant request exceeds 1 MB" }, 422);
+    }
+    request = null;
+  }
+  const parsed = requestSchema.safeParse(request);
   if (!parsed.success) return c.json({ error: "validation_error", details: parsed.error.flatten() }, 422);
   const { messages, input: explicitInput, model, instructions } = parsed.data;
   const input = explicitInput ?? messages;
@@ -58,17 +68,30 @@ assistantRoutes.post("/responses", async (c) => {
   if (new TextEncoder().encode(body).byteLength > MAX_OPENAI_BODY_BYTES) {
     return c.json({ error: "payload_too_large", message: "Assistant request exceeds 1 MB" }, 422);
   }
-  const upstream = await fetch("https://api.openai.com/v1/responses", {
-    method: "POST",
-    headers: { Authorization: `Bearer ${c.env.OPENAI_API_KEY}`, "Content-Type": "application/json", Accept: "text/event-stream" },
-    body,
-    signal: c.req.raw.signal,
-  });
+  if (!c.env.openAIAPIKey) return c.json({ error: "assistant_unavailable" }, 503);
+  let upstream: Response;
+  try {
+    upstream = await c.env.fetch("https://api.openai.com/v1/responses", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${c.env.openAIAPIKey}`,
+        "Content-Type": "application/json",
+        Accept: "text/event-stream",
+      },
+      body,
+      redirect: "error",
+      signal: c.req.raw.signal,
+    });
+  } catch {
+    return c.json({ error: "upstream_error", message: "OpenAI request failed" }, 502);
+  }
   if (!upstream.ok) {
+    await upstream.body?.cancel().catch(() => undefined);
     return c.json({ error: "upstream_error", message: "OpenAI request failed", upstreamStatus: upstream.status }, 502, { "Cache-Control": "no-store" });
   }
   const contentType = upstream.headers.get("content-type")?.toLowerCase() ?? "";
   if (!upstream.body || !contentType.includes("text/event-stream")) {
+    await upstream.body?.cancel().catch(() => undefined);
     return c.json({ error: "upstream_error", message: "OpenAI returned an invalid streaming response" }, 502, { "Cache-Control": "no-store" });
   }
   const headers = new Headers({ "Content-Type": "text/event-stream", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });

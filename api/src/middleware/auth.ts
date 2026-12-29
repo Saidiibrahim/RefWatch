@@ -1,100 +1,86 @@
-import { createClerkClient } from "@clerk/backend";
-import { eq } from "drizzle-orm";
 import { createMiddleware } from "hono/factory";
-import { appUsers } from "../db/schema";
-import { connectDatabase } from "../db/client";
-import { provisionNewUserAfterReconciliation } from "../services/userOnboarding";
+import { createRemoteJWKSet, customFetch, errors, jwtVerify } from "jose";
+import { admittedAccount, identityConfig, subjectPattern } from "../services/workosIdentity";
 import type { Env, Variables } from "../types";
-import { workerVersionId } from "../services/workerVersion";
-import { isExactProvenanceOnboardingMode } from "../services/identityProfiles";
 
-export interface VerifiedSession {
-  clerkUserId: string;
-  clerkInstanceId: string;
+// Cache public signing keys only. Each host supplies its own fetch transport.
+// The configured client, never a token claim or request header, selects the URL.
+const resolvers = new WeakMap<typeof globalThis.fetch, Map<string, ReturnType<typeof createRemoteJWKSet>>>();
+
+function signingKeys(clientId: string, transport: typeof globalThis.fetch) {
+  const clients = resolvers.get(transport) ?? new Map();
+  if (!resolvers.has(transport)) resolvers.set(transport, clients);
+  let keys = clients.get(clientId);
+  if (!keys) {
+    keys = createRemoteJWKSet(new URL(`https://api.workos.com/sso/jwks/${clientId}`), {
+      [customFetch]: transport, timeoutDuration: 5000,
+    });
+    clients.set(clientId, keys);
+  }
+  return keys;
 }
 
-export type SessionVerifier = (request: Request, env: Env) => Promise<VerifiedSession | null>;
-
-export const verifyClerkSession: SessionVerifier = async (request, env) => {
+export async function verifyWorkosSession(request: Request, env: Env) {
   const authorization = request.headers.get("authorization");
-  if (!authorization?.match(/^Bearer\s+\S+$/i)) return null;
-  const clerk = createClerkClient({
-    secretKey: env.CLERK_SECRET_KEY,
-    publishableKey: env.CLERK_PUBLISHABLE_KEY,
-  });
-  const state = await clerk.authenticateRequest(request, {
-    acceptsToken: "session_token",
-    ...(env.CLERK_JWT_KEY ? { jwtKey: env.CLERK_JWT_KEY } : {}),
-  });
-  if (!state.isAuthenticated) return null;
-  const auth = state.toAuth();
-  const expectedIssuer = env.CLERK_ISSUER?.trim().replace(/\/$/, "");
-  const actualIssuer = auth.sessionClaims?.iss?.replace(/\/$/, "");
-  const clerkInstanceId = env.CLERK_INSTANCE_ID?.trim();
-  const requiresExactProvenance = env.REFWATCH_ENV === "production"
-    || isExactProvenanceOnboardingMode(env.NEW_USER_ONBOARDING_MODE);
-  if (!actualIssuer || (expectedIssuer && actualIssuer !== expectedIssuer)) return null;
-  if (requiresExactProvenance && (!expectedIssuer || !clerkInstanceId)) return null;
-  return auth.userId ? { clerkUserId: auth.userId, clerkInstanceId: clerkInstanceId ?? actualIssuer } : null;
-};
+  if (!authorization || authorization.length > 16384) return null;
+  const token = /^Bearer ([^\s,]+)$/i.exec(authorization)?.[1];
+  if (!token) return null;
+  const { clientId, issuer } = identityConfig(env);
+  try {
+    const { payload } = await jwtVerify(token, signingKeys(clientId, env.fetch), {
+      algorithms: ["RS256"], issuer,
+      requiredClaims: ["sub", "sid", "client_id", "iat", "exp"],
+    });
+    if (payload.client_id !== clientId || !payload.sub || !subjectPattern.test(payload.sub)
+        || typeof payload.sid !== "string" || !/^session_[a-zA-Z0-9]+$/.test(payload.sid)
+        || typeof payload.iat !== "number" || payload.iat > Date.now() / 1000 + 30
+        || payload.act !== undefined || (payload.aud !== undefined && payload.aud !== clientId)) return null;
+    return payload.sub;
+  } catch (error) {
+    // Do not log the bearer token or mistake a network failure for sign-out.
+    if (error instanceof errors.JWTInvalid || error instanceof errors.JWSInvalid
+        || error instanceof errors.JWTClaimValidationFailed || error instanceof errors.JWTExpired
+        || error instanceof errors.JWSSignatureVerificationFailed || error instanceof errors.JOSEAlgNotAllowed
+        || error instanceof errors.JWKSNoMatchingKey || error instanceof errors.JOSENotSupported) return null;
+    throw error;
+  }
+}
 
-export function clerkAuth(verifier: SessionVerifier = verifyClerkSession) {
+export function workosAuth() {
   return createMiddleware<{ Bindings: Env; Variables: Variables }>(async (c, next) => {
-    let session: VerifiedSession | null;
+    let subject;
     try {
-      session = await verifier(c.req.raw, c.env);
+      subject = await verifyWorkosSession(c.req.raw, c.env);
     } catch {
-      console.warn("Clerk session verification failed");
-      return c.json({ error: "unauthorized", message: "Invalid or expired session token" }, 401);
+      return c.json({ error: "authentication_unavailable" }, 503);
     }
-    if (!session) return c.json({ error: "unauthorized", message: "Bearer session token required" }, 401);
-    const requiresExactProvenance = c.env.REFWATCH_ENV === "production"
-      || isExactProvenanceOnboardingMode(c.env.NEW_USER_ONBOARDING_MODE);
-    if ((c.env.CLERK_INSTANCE_ID && session.clerkInstanceId !== c.env.CLERK_INSTANCE_ID)
-      || (requiresExactProvenance && !c.env.CLERK_INSTANCE_ID)) {
-      return c.json({ error: "unauthorized", message: "Session belongs to a different Clerk instance" }, 401);
-    }
+    if (!subject) return c.json({ error: "unauthorized", message: "Valid bearer session required" }, 401);
 
-    const connection = await connectDatabase(c.env);
-    try {
-      const [existing] = await connection.db.select().from(appUsers).where(
-        eq(appUsers.clerkUserId, session.clerkUserId),
-      ).limit(1);
-      if (existing?.deletedAt) {
-        return c.json({ error: "account_disabled", message: "This account mapping is deleted" }, 403);
+    if (!c.env.lifecycleEnabled) {
+      c.header("Retry-After", "300");
+      return c.json({ error: "identity_updates_unavailable" }, 503);
+    }
+    const config = identityConfig(c.env);
+    const identityOnly = c.req.path.startsWith("/api/assistant/") || c.req.path.startsWith("/api/match-sheet/");
+    const denial = await c.env.withDb(async (db) => {
+      const user = await admittedAccount(db, config, subject);
+      if (!user) return c.json({ error: "account_mapping_required" }, 403);
+      if (user.deletedAt || user.revokedAt) return c.json({ error: "account_disabled" }, 403);
+      const retryingDeletion = c.req.method === "POST" && c.req.path === "/api/me/deletion-request";
+      if (user.deletionRequestedAt && !retryingDeletion) {
+        return c.json({ error: "account_deletion_pending", requestedAt: user.deletionRequestedAt.toISOString() }, 403);
       }
-      let user = existing;
-      if (!user) {
-        const provisioned = await provisionNewUserAfterReconciliation(connection.db, c.env, {
-          clerkInstanceId: session.clerkInstanceId,
-          clerkUserId: session.clerkUserId,
-        }, {
-          sourceKind: "clerk_onboarding",
-          sourceEventId: `${session.clerkInstanceId}:${session.clerkUserId}:${c.env.IDENTITY_RECONCILIATION_RECEIPT ?? "unbound"}`,
-          requestId: crypto.randomUUID(),
-          workerVersionId: workerVersionId(c.env),
-          actorId: session.clerkUserId,
-        });
-        if (provisioned.kind !== "created" && provisioned.kind !== "existing") {
-          return c.json({
-            error: "account_mapping_required",
-            message: "This Clerk account has not been linked to a RefWatch user",
-          }, 403);
-        }
-        user = provisioned.user;
-      }
-      if (user.deletedAt) return c.json({ error: "account_disabled" }, 403);
-      c.set("db", connection.db);
-      c.set("dbClient", connection.client);
       c.set("auth", {
-        clerkUserId: session.clerkUserId,
-        appUserId: user.id,
+        workosUserId: subject, appUserId: user.appUserId,
         ...(user.email ? { email: user.email } : {}),
         ...(user.displayName ? { displayName: user.displayName } : {}),
       });
-      await next();
-    } finally {
-      await connection.close();
-    }
+      if (!identityOnly) {
+        c.set("db", db);
+        await next();
+      }
+    });
+    if (denial) return denial;
+    if (identityOnly) await next();
   });
 }

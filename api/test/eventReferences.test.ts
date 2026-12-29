@@ -6,15 +6,19 @@ const homeTeam = "0190f8f4-5914-7b6c-9d6a-469a29f92f2b";
 const awayTeam = "0190f8f4-5914-7b6c-9d6a-469a29f92f2c";
 const otherTeam = "0190f8f4-5914-7b6c-9d6a-469a29f92f2d";
 const member = "0190f8f4-5914-7b6c-9d6a-469a29f92f2e";
+const eventId = "0190f8f4-5914-7b6c-9d6a-469a29f92f2f";
 
-function database(ownedTeams: string[], members: Array<{ id: string; teamId: string }>) {
+function database(ownedTeams: string[], members: Array<{ id: string; teamId: string }>, deletedTeams: string[] = []) {
   let selectCalls = 0;
   const queries: Array<{ sql: string; params: unknown[] }> = [];
   const dialect = new PgDialect();
   const db = {
     select(selection: Record<string, unknown>) {
       selectCalls += 1;
-      const rows = "teamId" in selection ? members : ownedTeams.map((id) => ({ id }));
+      const deletedAt = (id: string) => deletedTeams.includes(id) ? new Date("2026-07-20T00:00:00Z") : null;
+      const rows = "teamId" in selection
+        ? members.map((row) => ({ ...row, deletedAt: deletedAt(row.teamId) }))
+        : ownedTeams.map((id) => ({ id, deletedAt: deletedAt(id) }));
       const builder = {
         from() { return builder; },
         innerJoin() { return builder; },
@@ -30,7 +34,7 @@ function database(ownedTeams: string[], members: Array<{ id: string; teamId: str
 }
 
 function event(teamId: string | null, memberId: string | null = null) {
-  return { team_id: teamId, team_member_id: memberId };
+  return { id: eventId, team_id: teamId, team_member_id: memberId };
 }
 
 const match = { home_team_id: homeTeam, away_team_id: awayTeam };
@@ -66,5 +70,17 @@ describe("match event reference authorization", () => {
     const fixture = database([homeTeam, awayTeam], [{ id: member, teamId: awayTeam }]);
     await expect(findInvalidEventReference(fixture.db as never, "owner", match as never, [event(homeTeam, member)] as never))
       .resolves.toBe("events.0.team_member_id");
+  });
+
+  it("permits unchanged historical links while denying new links to a deleted team", async () => {
+    const fixture = database([homeTeam], [{ id: member, teamId: homeTeam }], [homeTeam]);
+    const events = [event(homeTeam, member)] as never;
+    const prior = [{ id: eventId, teamId: homeTeam, teamMemberId: member }];
+    await expect(findInvalidEventReference(fixture.db as never, "owner", match as never, events))
+      .resolves.toBe("events.0.team_id");
+    await expect(findInvalidEventReference(fixture.db as never, "owner", match as never, events, prior))
+      .resolves.toBeNull();
+    await expect(findInvalidEventReference(fixture.db as never, "owner", match as never, events,
+      [{ id: eventId, teamId: homeTeam, teamMemberId: null }])).resolves.toBe("events.0.team_member_id");
   });
 });

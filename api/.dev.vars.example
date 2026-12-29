@@ -1,13 +1,8 @@
-CLERK_SECRET_KEY=sk_test_replace_me
-CLERK_PUBLISHABLE_KEY=pk_test_replace_me
-CLERK_JWT_KEY="-----BEGIN PUBLIC KEY-----\nreplace-me\n-----END PUBLIC KEY-----"
-CLERK_WEBHOOK_SIGNING_SECRET=whsec_replace_me
-DATABASE_URL=postgresql://user:password@localhost:5432/refwatch
-OPENAI_API_KEY=replace_me
-REFWATCH_ENV=local
-WRITE_MODE=enabled
-NEW_USER_ONBOARDING_MODE=disabled
-IDENTITY_RECONCILIATION_RECEIPT=
-IDENTITY_RECONCILIATION_AUTHORIZATION_DIGEST=
-CLERK_INSTANCE_ID=
-CLERK_ISSUER=
+# Use staging credentials only in an isolated, approved staging environment.
+# The local integration suites need no .dev.vars or external accounts.
+WORKOS_CLIENT_ID=
+WORKOS_ISSUER=
+WORKOS_WEBHOOK_SECRET=
+OPENAI_API_KEY=
+WRITE_MODE=disabled
+WORKOS_EVENTS_MODE=disabled

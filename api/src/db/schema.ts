@@ -31,9 +31,44 @@ export const workoutState = pgEnum("workout_state", ["planned", "active", "pause
 export const workoutKind = pgEnum("workout_kind", ["outdoorRun", "outdoorWalk", "indoorRun", "indoorCycle", "strength", "mobility", "refereeDrill", "custom"]);
 export const sessionContext = pgEnum("session_context", ["match_prep", "recovery", "maintenance", "test_prep"]);
 
+// One AuthKit application per database. Activation and pilot admission are
+// operator writes. Neither an API session nor a webhook can insert an account.
+export const workosActivation = pgTable("workos_activation", {
+  singleton: boolean("singleton").primaryKey().default(true),
+  clientId: text("client_id").notNull().unique(),
+  issuer: text("issuer").notNull(),
+  environment: text("environment").notNull(),
+  activatedAt: timestamp("activated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  check("workos_activation_singleton", sql`${t.singleton} is true`),
+  check("workos_activation_environment", sql`${t.environment} in ('local', 'staging', 'production')`),
+  check("workos_activation_client", sql`${t.clientId} ~ '^client_[a-zA-Z0-9]+$'`),
+  check("workos_activation_issuer", sql`${t.issuer} ~ '^https://api[.]workos[.]com/user_management/client_[a-zA-Z0-9]+$'`),
+]);
+
+// Immutable deletion receipts double as tombstones, including a delete that
+// arrives before an operator has admitted a pilot account.
+export const workosEvents = pgTable("workos_events", {
+  clientId: text("client_id").notNull().references(() => workosActivation.clientId),
+  eventId: text("event_id").notNull(),
+  subject: text("subject").notNull(),
+  kind: text("kind").notNull(),
+  payloadHash: text("payload_hash").notNull(),
+  processedAt: timestamp("processed_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  primaryKey({ columns: [t.clientId, t.eventId] }),
+  index("workos_events_deletion_idx").on(t.clientId, t.subject).where(sql`${t.kind} = 'user.deleted'`),
+  check("workos_events_kind", sql`${t.kind} in ('user.created', 'user.updated', 'user.deleted')`),
+  check("workos_events_hash", sql`${t.payloadHash} ~ '^[0-9a-f]{64}$'`),
+]);
+
 export const appUsers = pgTable("app_users", {
   id: uuid("id").primaryKey().defaultRandom(),
-  clerkUserId: text("clerk_user_id").notNull(),
+  clerkUserId: text("clerk_user_id"),
+  workosClientId: text("workos_client_id").references(() => workosActivation.clientId),
+  workosUserId: text("workos_user_id"),
+  workosProfileUpdatedAt: timestamp("workos_profile_updated_at", { withTimezone: true }),
+  accessRevokedAt: timestamp("access_revoked_at", { withTimezone: true }),
   email: text("email"),
   displayName: text("display_name"),
   avatarUrl: text("avatar_url"),
@@ -49,7 +84,24 @@ export const appUsers = pgTable("app_users", {
   emailConfirmedAt: timestamp("email_confirmed_at", { withTimezone: true }),
   deletedAt: timestamp("deleted_at", { withTimezone: true }),
   ...timestamps,
-}, (table) => [uniqueIndex("app_users_clerk_user_id_uq").on(table.clerkUserId)]);
+}, (table) => [
+  uniqueIndex("app_users_clerk_user_id_uq").on(table.clerkUserId),
+  uniqueIndex("app_users_workos_subject_uq").on(table.workosClientId, table.workosUserId),
+  check("app_users_exactly_one_provider", sql`(
+    ${table.clerkUserId} is not null and ${table.workosClientId} is null and ${table.workosUserId} is null
+  ) or (
+    ${table.clerkUserId} is null and ${table.workosClientId} is not null
+    and ${table.workosUserId} is not null and ${table.workosUserId} ~ '^user_[a-zA-Z0-9]+$'
+  )`),
+]);
+
+export const accountDeletionRequests = pgTable("account_deletion_requests", {
+  appUserId: uuid("app_user_id").primaryKey().references(() => appUsers.id),
+  requestedAt: timestamp("requested_at", { withTimezone: true }).notNull().defaultNow(),
+  completedAt: timestamp("completed_at", { withTimezone: true }),
+}, (t) => [
+  check("account_deletion_order", sql`${t.completedAt} is null or ${t.completedAt} >= ${t.requestedAt}`),
+]);
 
 export const identityReconciliationReceipts = pgTable("identity_reconciliation_receipts", {
   id: uuid("id").primaryKey().defaultRandom(),
@@ -268,12 +320,21 @@ export const matches = pgTable("matches", {
   sourceDeviceId: text("source_device_id"), deletedAt: timestamp("deleted_at", { withTimezone: true }), ...timestamps,
 }, (t) => [index("matches_owner_updated_idx").on(t.ownerId, t.updatedAt)]);
 
+// An absent-row DELETE must survive an earlier create that is still in
+// flight or waiting for a scheduled fixture to synchronize.
+export const matchDeletionIntents = pgTable("match_deletion_intents", {
+  ownerId: uuid("owner_id").notNull().references(() => appUsers.id, { onDelete: "cascade" }),
+  matchId: uuid("match_id").notNull(),
+  deletedAt: timestamp("deleted_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [primaryKey({ columns: [t.ownerId, t.matchId] })]);
+
 export const matchPeriods = pgTable("match_periods", {
   id: uuid("id").primaryKey(), matchId: uuid("match_id").notNull().references(() => matches.id, { onDelete: "cascade" }),
   index: integer("index").notNull(), regulationSeconds: integer("regulation_seconds").notNull(), addedTimeSeconds: integer("added_time_seconds").notNull().default(0),
   result: jsonb("result"), createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [uniqueIndex("match_periods_match_index_uq").on(t.matchId, t.index)]);
 export const matchEvents = pgTable("match_events", {
+  sequence: integer("sequence"),
   id: uuid("id").primaryKey(), matchId: uuid("match_id").notNull().references(() => matches.id, { onDelete: "cascade" }),
   occurredAt: timestamp("occurred_at", { withTimezone: true }).notNull(), periodIndex: integer("period_index").notNull(), clockSeconds: integer("clock_seconds").notNull(),
   matchTimeLabel: text("match_time_label").notNull(), eventType: text("event_type").notNull(), payload: jsonb("payload"),
@@ -281,7 +342,11 @@ export const matchEvents = pgTable("match_events", {
   teamMemberId: uuid("team_member_id").references(() => teamMembers.id, { onDelete: "set null" }),
   teamSide: text("team_side"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-}, (t) => [index("match_events_match_time_idx").on(t.matchId, t.occurredAt)]);
+}, (t) => [
+  index("match_events_match_time_idx").on(t.matchId, t.occurredAt),
+  uniqueIndex("match_events_match_sequence_uq").on(t.matchId, t.sequence),
+  check("match_events_sequence_check", sql`${t.sequence} >= 0`),
+]);
 export const matchMetrics = pgTable("match_metrics", {
   matchId: uuid("match_id").primaryKey().references(() => matches.id, { onDelete: "cascade" }),
   ownerId: uuid("owner_id").notNull().references(() => appUsers.id, { onDelete: "cascade" }), regulationMinutes: integer("regulation_minutes"),
@@ -447,6 +512,7 @@ export const mutationLedgerEpochs = pgTable("mutation_ledger_epochs", {
   frozenEventSequence: bigint("frozen_event_sequence", { mode: "number" }),
   ...timestamps,
 }, (table) => [
+  check("mutation_ledger_epochs_capture_retired_check", sql`${table.status} not in ('preparing', 'open') and ${table.captureEnforced} is false`),
   check("mutation_ledger_epochs_status_check", sql`${table.status} in ('preparing', 'open', 'frozen', 'archived')`),
   check("mutation_ledger_epochs_schema_hash_check", sql`${table.baselineSchemaHash} ~ '^[0-9a-f]{64}$'`),
   check("mutation_ledger_epochs_data_hash_check", sql`${table.baselineDataHash} ~ '^[0-9a-f]{64}$'`),

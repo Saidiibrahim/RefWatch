@@ -1,5 +1,7 @@
 import { sql } from "drizzle-orm";
-import type { MutationTransaction } from "./mutationLedger";
+import type { Database } from "../db/client";
+
+type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
 
 export type EntityMutationNamespace =
   | "team"
@@ -20,12 +22,10 @@ const UNIQUE_LOCK_PREFIX = "refwatch:unique:v1";
  * Acquires the one canonical lock for an entity, then reads its persisted
  * version and derives a timestamp strictly newer than that version.
  *
- * Callers must invoke this inside `withMutation`, which acquires the global
- * shared ledger lock first. Keeping that order prevents deadlocks with ledger
- * open/freeze operations.
+ * Keep the entity lock and all child writes on the same transaction.
  */
 export async function lockAndVersionEntity<T extends VersionedEntity>(
-  tx: MutationTransaction,
+  tx: Transaction,
   namespace: EntityMutationNamespace,
   rawId: string,
   loadExisting: (normalizedId: string) => Promise<T | undefined>,
@@ -43,7 +43,7 @@ export async function lockAndVersionEntity<T extends VersionedEntity>(
 }
 
 export async function acquireSortedAdvisoryLocks(
-  tx: MutationTransaction,
+  tx: Transaction,
   keys: readonly string[],
 ): Promise<void> {
   for (const key of [...new Set(keys)].sort()) {
@@ -66,6 +66,6 @@ export function normalizeEntityMutationId(value: string): string {
   return value.toLowerCase();
 }
 
-async function acquireAdvisoryLock(tx: MutationTransaction, key: string): Promise<void> {
+async function acquireAdvisoryLock(tx: Transaction, key: string): Promise<void> {
   await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${key}, 0))`);
 }

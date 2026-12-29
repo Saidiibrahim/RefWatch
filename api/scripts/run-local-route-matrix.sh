@@ -1,7 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-for command_name in initdb pg_ctl pg_isready createdb; do
+mode="${1:-routes}"
+case "$mode" in
+  database|routes|node|worker) ;;
+  *) echo 'Expected database, routes, node or worker' >&2; exit 2 ;;
+esac
+# Local test sessions never inherit provider endpoints or operator credentials.
+unset PGHOST PGHOSTADDR PGPORT PGSERVICE PGSERVICEFILE PGDATABASE PGUSER PGPASSWORD PGPASSFILE PGOPTIONS DATABASE_URL
+unset CLOUDFLARE_API_TOKEN CLOUDFLARE_API_KEY CLOUDFLARE_ACCOUNT_ID OPENAI_API_KEY
+unset WORKOS_API_KEY WORKOS_CLIENT_ID WORKOS_WEBHOOK_SECRET WORKOS_ISSUER
+export WRANGLER_SEND_METRICS=false CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV=false
+
+for command_name in initdb pg_ctl pg_isready createdb pg_dump pg_restore pg_basebackup; do
   command -v "$command_name" >/dev/null || {
     printf 'Missing required local PostgreSQL command: %s\n' "$command_name" >&2
     exit 1
@@ -41,6 +52,6 @@ createdb -h 127.0.0.1 -p "$port" -U postgres refwatch_local_routes
 
 database_url="postgresql://postgres@127.0.0.1:${port}/refwatch_local_routes?sslmode=disable"
 DATABASE_URL="$database_url" ./node_modules/.bin/drizzle-kit migrate --config drizzle.config.ts
-REFWATCH_ALLOW_LOCAL_ROUTE_TESTS=1 \
+REFWATCH_CONTRACT_HOST="$mode" REFWATCH_ALLOW_LOCAL_ROUTE_TESTS=1 \
 REFWATCH_LOCAL_ROUTE_DATABASE_URL="$database_url" \
   ./node_modules/.bin/vitest run --config vitest.local-routes.config.ts

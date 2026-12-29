@@ -3,51 +3,42 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
-    "typecheck": "tsc --noEmit",
+    "dev": "wrangler dev --local --env staging --ip 127.0.0.1",
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.shared.json && node scripts/check-runtime-boundary.mjs",
     "test": "vitest run",
-    "test:db": "bash scripts/run-local-database-integration.sh && bash scripts/run-production-greenfield-identity-activation-database-integration.sh && bash scripts/run-production-migration-0017-database-integration.sh",
-    "test:db:identity-activation": "bash scripts/run-production-greenfield-identity-activation-database-integration.sh",
-    "test:db:migration-0017": "bash scripts/run-production-migration-0017-database-integration.sh",
-    "test:db:historical:planetscale-rehearsal": "bash scripts/run-database-integration.sh",
-    "test:local:routes": "bash scripts/run-local-route-matrix.sh",
-    "test:watch": "vitest",
+    "test:db": "bash scripts/run-local-route-matrix.sh database",
+    "test:local:routes": "bash scripts/run-local-route-matrix.sh routes",
+    "test:contracts:node": "bash scripts/run-local-route-matrix.sh node",
+    "test:contracts:worker": "bash scripts/run-local-route-matrix.sh worker",
+    "test:contracts": "bash scripts/compare-hosts.sh",
     "db:generate": "drizzle-kit generate",
-    "db:migrate": "drizzle-kit migrate",
-    "db:migrate:production:0016": "node scripts/apply-production-migration-0016.mjs",
-    "db:migrate:production:0016:check": "node scripts/apply-production-migration-0016.mjs --check",
-    "db:migrate:production:0017": "node scripts/apply-production-migration-0017.mjs --execute",
-    "db:migrate:production:0017:check": "node scripts/apply-production-migration-0017.mjs --check",
-    "identity:activate:production": "node scripts/activate-production-greenfield-identity.mjs --execute",
-    "identity:activate:production:check": "node scripts/activate-production-greenfield-identity.mjs --check",
-    "worker:lineage:production:check": "node scripts/prepare-production-greenfield-worker-lineage.mjs --check",
-    "clerk:webhook:production:check": "node scripts/prepare-production-clerk-webhook.mjs --check",
-    "cutover:production": "node scripts/execute-production-greenfield-cutover.mjs --execute",
-    "cutover:production:check": "node scripts/execute-production-greenfield-cutover.mjs --check",
-    "dry-run": "wrangler deploy --dry-run",
-    "cutover:validate": "node scripts/validate-cutover-bundle.mjs",
-    "launch:validate": "node scripts/validate-greenfield-launch-packet.mjs",
-    "rollback:validate": "node scripts/validate-rollback-packet.mjs",
-    "mutation:coverage": "node scripts/validate-mutation-coverage.mjs",
-    "mutation:poison-rehearsal": "node scripts/create-ledger-poison-probe.mjs"
+    "dry-run": "wrangler deploy --env production --dry-run",
+    "types:generate": "wrangler types --include-runtime=false --strict-vars=false --env-interface WorkerBindings",
+    "types:check": "npm run types:generate -- --check",
+    "check": "npm run typecheck && npm run types:check && npm test && npm run test:db && npm run test:local:routes && npm run test:contracts && npm run dry-run"
   },
   "dependencies": {
-    "@clerk/backend": "^3.11.4",
-    "drizzle-orm": "^0.45.2",
-    "hono": "^4.12.30",
-    "pg": "^8.16.3",
-    "zod": "^4.4.3"
+    "@workos-inc/node": "^12.6.0",
+    "drizzle-orm": "^0.45.4",
+    "hono": "^5.0.6",
+    "jose": "^6.3.1",
+    "pg": "^8.23.1",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@cloudflare/vitest-pool-workers": "^0.18.4",
-    "@cloudflare/workers-types": "^5.20260713.1",
-    "@types/node": "^24.3.1",
-    "@types/pg": "^8.15.5",
-    "clerk": "2.2.0",
-    "drizzle-kit": "^0.31.10",
-    "typescript": "^5.9.2",
-    "vitest": "^4.1.10",
-    "wrangler": "^4.110.0"
+    "@cloudflare/workers-types": "^5.20261225.1",
+    "@hono/node-server": "^2.2.0",
+    "@types/node": "^26.6.12",
+    "@types/pg": "^8.23.1",
+    "drizzle-kit": "^0.31.11",
+    "miniflare": "5.20261217.1",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.177.0"
+  },
+  "overrides": {
+    "@esbuild-kit/core-utils": {
+      "esbuild": "0.25.12"
+    }
   }
 }
