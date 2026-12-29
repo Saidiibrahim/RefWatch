@@ -12,12 +12,13 @@ import RefWatchCore
 /// Stores the current unfinished match, including any pending final result.
 final class PersistedActiveMatchSessionStore: ActiveMatchSessionStoring {
   private static let storeKey = "active_match_session_snapshot_v1"
+  #if DEBUG
   private static let uiTestSnapshotEnvKey = "REFWATCH_ACTIVE_MATCH_SNAPSHOT_BASE64"
   private static let uiTestProcessEnvKey = "REFWATCH_UI_TEST_PROCESS"
   private static let uiTestLaunchArgument = "--refwatch-ui-testing"
-  private static let defaultAppGroupId: String = {
-    Bundle.main.object(forInfoDictionaryKey: "APP_GROUP_ID") as? String ?? "group.refwatch.shared"
-  }()
+  #endif
+  private static let defaultAppGroupId: String = Bundle.main
+    .object(forInfoDictionaryKey: "APP_GROUP_ID") as? String ?? "group.refwatch.shared"
 
   private let defaults: UserDefaults?
   private let fileURL: URL
@@ -31,6 +32,7 @@ final class PersistedActiveMatchSessionStore: ActiveMatchSessionStoring {
   }
 
   func load() throws -> ActiveMatchSessionSnapshot? {
+    #if DEBUG
     if Self.isRunningUITests,
        let encodedSnapshot = ProcessInfo.processInfo.environment[Self.uiTestSnapshotEnvKey],
        let data = Data(base64Encoded: encodedSnapshot)
@@ -44,6 +46,7 @@ final class PersistedActiveMatchSessionStore: ActiveMatchSessionStoring {
       try self.clear()
       return nil
     }
+    #endif
     do {
       let data = try Data(contentsOf: self.fileURL)
       return try self.decoder.decode(ActiveMatchSessionSnapshot.self, from: data)
@@ -58,7 +61,7 @@ final class PersistedActiveMatchSessionStore: ActiveMatchSessionStoring {
   func save(_ snapshot: ActiveMatchSessionSnapshot) throws {
     let data = try self.encoder.encode(snapshot)
     try FileManager.default.createDirectory(
-        at: self.fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+      at: self.fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
     try data.write(to: self.fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     self.defaults?.removeObject(forKey: Self.storeKey)
   }
@@ -72,9 +75,11 @@ final class PersistedActiveMatchSessionStore: ActiveMatchSessionStoring {
     }
   }
 
+  #if DEBUG
   private static var isRunningUITests: Bool {
     let process = ProcessInfo.processInfo
     return process.environment[Self.uiTestProcessEnvKey] == "1"
       && process.arguments.contains(Self.uiTestLaunchArgument)
   }
+  #endif
 }

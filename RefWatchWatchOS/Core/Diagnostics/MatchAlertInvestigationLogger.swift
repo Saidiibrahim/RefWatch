@@ -7,20 +7,20 @@
 //
 
 #if os(watchOS)
-import Foundation
 import OSLog
 import RefWatchCore
 
 enum MatchAlertInvestigationLogger {
+  #if DEBUG
   private static let logger = Logger(subsystem: "RefWatchWatchOS", category: "matchAlertInvestigation")
+  #endif
 
-  static func log(_ message: String) {
-    logger.debug("\(message, privacy: .public)")
-  }
-
-  static func timestamped(_ message: String) {
-    let timestamp = ISO8601DateFormatter().string(from: Date())
-    logger.debug("[\(timestamp, privacy: .public)] \(message, privacy: .public)")
+  /// Unified logging records the time. Release does not evaluate diagnostic expressions.
+  static func timestamped(_ message: @autoclosure () -> String) {
+    #if DEBUG
+    let state = message()
+    self.logger.debug("\(state, privacy: .private)")
+    #endif
   }
 }
 

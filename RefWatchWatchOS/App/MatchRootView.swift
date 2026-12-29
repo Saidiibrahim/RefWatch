@@ -79,7 +79,7 @@ struct MatchRootView: View {
     self.shouldRestorePersistedSessionOnLaunch = shouldRestorePersistedSessionOnLaunch
   }
 
-#if DEBUG
+  #if DEBUG
   @MainActor
   init(previewConfiguration: MatchRootPreviewConfiguration) {
     self.init(
@@ -92,7 +92,7 @@ struct MatchRootView: View {
       livePublisher: previewConfiguration.livePublisher,
       shouldRestorePersistedSessionOnLaunch: false)
   }
-#endif
+  #endif
 
   var body: some View {
     ZStack {
@@ -208,6 +208,7 @@ struct MatchRootView: View {
       self.latestSummary = self.matchViewModel.latestCompletedMatchSummary()
     }
     .onChange(of: self.scenePhase) { _, newPhase in
+      #if DEBUG
       MatchAlertInvestigationLogger.timestamped(
         """
         matchRoot.scenePhase \
@@ -220,6 +221,7 @@ struct MatchRootView: View {
         isPaused=\(self.matchViewModel.isPaused) \
         isMatchInProgress=\(self.matchViewModel.isMatchInProgress)
         """)
+      #endif
       switch newPhase {
       case .active:
         self.aggregateEnvironment.connectivity.flushCompletedMatches()
@@ -237,6 +239,7 @@ struct MatchRootView: View {
         break
       }
     }
+    #if DEBUG
     .onChange(of: self.lifecycleHaptics.activeAlert?.id) { oldValue, newValue in
       MatchAlertInvestigationLogger.timestamped(
         """
@@ -259,6 +262,7 @@ struct MatchRootView: View {
         hasActiveAlert=\(self.lifecycleHaptics.activeAlert != nil)
         """)
     }
+    #endif
     .onOpenURL { url in
       // Deep link from Smart Stack widget
       guard url.scheme == "refwatch" else { return }
@@ -304,10 +308,11 @@ struct MatchRootView: View {
       #if DEBUG
       print("DEBUG: Navigation path after: \(self.navigationPath)")
       #endif
-
     }
     .onChange(of: self.matchViewModel.lastPersistenceError) { _, newValue in
-      if newValue != nil { self.showPersistenceError = true }
+      if newValue != nil {
+        self.showPersistenceError = true
+      }
     }
     .alert("Save Failed", isPresented: self.$showPersistenceError) {
       Button("OK") { self.matchViewModel.lastPersistenceError = nil }
@@ -317,8 +322,9 @@ struct MatchRootView: View {
   }
 }
 
-private extension MatchRootView {
-  func debugScenePhaseName(_ phase: ScenePhase) -> String {
+#if DEBUG
+extension MatchRootView {
+  fileprivate func debugScenePhaseName(_ phase: ScenePhase) -> String {
     switch phase {
     case .active:
       "active"
@@ -331,7 +337,7 @@ private extension MatchRootView {
     }
   }
 
-  func debugRuntimeStatusName(_ status: BackgroundRuntimeSessionController.Status) -> String {
+  fileprivate func debugRuntimeStatusName(_ status: BackgroundRuntimeSessionController.Status) -> String {
     switch status {
     case .idle:
       "idle"
@@ -341,8 +347,8 @@ private extension MatchRootView {
       "authorizing"
     case .starting:
       "starting"
-    case let .running(startedAt):
-      "running(startedAt:\(startedAt.timeIntervalSince1970))"
+    case .running:
+      "running"
     case .stopping:
       "stopping"
     case .failed:
@@ -350,6 +356,7 @@ private extension MatchRootView {
     }
   }
 }
+#endif
 
 // MARK: - Preview
 
@@ -377,7 +384,6 @@ private extension MatchRootView {
 #endif
 
 extension MatchRootView {
-  @ViewBuilder
   private var heroSection: some View {
     Section {
       Button {
@@ -392,7 +398,6 @@ extension MatchRootView {
     }
   }
 
-  @ViewBuilder
   private var quickActionsSection: some View {
     Section {
       NavigationLink {

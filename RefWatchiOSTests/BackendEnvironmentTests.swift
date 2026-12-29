@@ -9,6 +9,22 @@ final class BackendEnvironmentTests: XCTestCase {
     "WORKOS_CLIENT_ID": "client_UnitProduction",
   ]
 
+  func testLoad_whenOnlyProcessHasSettings_allowsInjectionOnlyInDebug() throws {
+    #if DEBUG
+    let local = [
+      "WORKOS_STAGING_CLIENT_ID": "client_Debug",
+      "BACKEND_STAGING_API_BASE_URL": "http://127.0.0.1:8787",
+    ]
+    let environment = try BackendEnvironment.load(infoDictionary: [:], processEnvironment: local)
+    XCTAssertEqual(environment.workOSClientId, "client_Debug")
+    XCTAssertEqual(environment.baseURL.absoluteString, "http://127.0.0.1:8787")
+    #else
+    XCTAssertThrowsError(try BackendEnvironment.load(infoDictionary: [:], processEnvironment: self.production)) {
+      XCTAssertEqual($0 as? BackendEnvironment.ConfigurationError, .invalidBaseURL)
+    }
+    #endif
+  }
+
   func testLoad_whenStagingPairIsPresent_keepsTheClientAndEndpointTogether() throws {
     var configuration = self.production
     configuration["WORKOS_STAGING_CLIENT_ID"] = "client_UnitStaging"

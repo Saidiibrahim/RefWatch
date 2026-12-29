@@ -21,10 +21,16 @@ struct BackendEnvironment: Equatable {
 
   static func load(
     infoDictionary: [String: Any]? = Bundle.main.infoDictionary,
-    processEnvironment: [String: String] = ProcessInfo.processInfo.environment) throws -> BackendEnvironment
+    processEnvironment: [String: String]? = nil) throws -> BackendEnvironment
   {
+    #if DEBUG
+    let overrides = processEnvironment ?? ProcessInfo.processInfo.environment
+    #else
+    // A distributed app must use the client and API from the signed bundle.
+    let overrides: [String: String] = [:]
+    #endif
     func configured(_ key: String) -> String {
-      value(for: key, in: infoDictionary, environment: processEnvironment)
+      self.value(for: key, in: infoDictionary, environment: overrides)
     }
 
     var rawURL = configured("BACKEND_API_BASE_URL")
@@ -59,23 +65,25 @@ struct BackendEnvironment: Equatable {
     return BackendEnvironment(baseURL: url, workOSClientId: clientId)
   }
 
-  var identityCacheKey: String { "RefWatch.workosIdentity.v1.\(scopeHash)" }
+  var identityCacheKey: String {
+    "RefWatch.workosIdentity.v1.\(self.scopeHash)"
+  }
 
   func accountScope(for userId: UUID) -> String {
-    "\(scopeHash).\(userId.uuidString.lowercased())"
+    "\(self.scopeHash).\(userId.uuidString.lowercased())"
   }
 
   private var scopeHash: String {
-    let endpoint = baseURL.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-    let digest = SHA256.hash(data: Data("\(workOSClientId)\n\(endpoint)".utf8))
+    let endpoint = self.baseURL.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    let digest = SHA256.hash(data: Data("\(self.workOSClientId)\n\(endpoint)".utf8))
     return digest.map { String(format: "%02x", $0) }.joined()
   }
 
   private static func value(
-      for key: String,
-      in infoDictionary: [String: Any]?,
-      environment: [String: String]
-  ) -> String {
+    for key: String,
+    in infoDictionary: [String: Any]?,
+    environment: [String: String]) -> String
+  {
     let value = [infoDictionary?[key] as? String, environment[key]]
       .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
       .first { !$0.isEmpty && !$0.contains("$(") }
@@ -84,9 +92,9 @@ struct BackendEnvironment: Equatable {
 
   private static func allowsLocalHTTP(_ parts: URLComponents) -> Bool {
     #if DEBUG
-    return parts.scheme == "http" && ["localhost", "127.0.0.1", "::1"].contains(parts.host ?? "")
+    parts.scheme == "http" && ["localhost", "127.0.0.1", "::1"].contains(parts.host ?? "")
     #else
-    return false
+    false
     #endif
   }
 }

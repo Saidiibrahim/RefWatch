@@ -10,8 +10,8 @@
 import Foundation
 import HealthKit
 import Observation
-import WatchKit
 @preconcurrency import RefWatchCore
+import WatchKit
 
 /// Temporarily holds a recovered `HKWorkoutSession` handed off from the watch
 /// application delegate so the main runtime controller can attach to it during
@@ -26,7 +26,7 @@ final class MatchWorkoutRecoveryBroker {
 
   func storeRecoveredSession(_ session: HKWorkoutSession) {
     MatchAlertInvestigationLogger.timestamped(
-      "runtimeRecoveryBroker.storeRecoveredSession startDate=\(session.startDate?.timeIntervalSince1970 ?? -1)")
+      "runtimeRecoveryBroker.storeRecoveredSession")
     self.recoveredSession = session
   }
 
@@ -61,6 +61,7 @@ protocol MatchRuntimeSessionProviding: AnyObject {
   func stop(reason: BackgroundRuntimeEndReason) async throws
 }
 
+#if DEBUG
 /// Test-only provider that simulates an active workout-backed runtime without
 /// talking to HealthKit.
 @MainActor
@@ -88,6 +89,7 @@ private final class UITestMatchRuntimeSessionProvider: MatchRuntimeSessionProvid
     self.startedAt = nil
   }
 }
+#endif
 
 /// HealthKit-backed provider that starts, updates, stops, and recovers the
 /// `HKWorkoutSession` used for best-effort Match Mode continuity on watchOS.
@@ -109,12 +111,12 @@ private final class HealthKitMatchRuntimeSessionProvider: NSObject, MatchRuntime
 
   func recoverActiveSessionIfPossible() async throws -> Bool {
     if let recoveredSession = MatchWorkoutRecoveryBroker.shared.consumeRecoveredSession() {
-      MatchAlertInvestigationLogger.timestamped("runtimeProvider.recoverActiveSessionIfPossible usingBrokeredSession")
+      MatchAlertInvestigationLogger.timestamped("runtimeProvider.recover usingBrokeredSession")
       try self.attachRecoveredSession(recoveredSession)
       return true
     }
 
-    MatchAlertInvestigationLogger.timestamped("runtimeProvider.recoverActiveSessionIfPossible queryingHealthStore")
+    MatchAlertInvestigationLogger.timestamped("runtimeProvider.recover queryingHealthStore")
     return try await withCheckedThrowingContinuation { continuation in
       self.healthStore.recoverActiveWorkoutSession { [weak self] recoveredSession, error in
         Task { @MainActor in
@@ -123,18 +125,18 @@ private final class HealthKitMatchRuntimeSessionProvider: NSObject, MatchRuntime
             if nsError.domain == HKError.errorDomain,
                nsError.code == HKError.Code.errorNoData.rawValue
             {
-              MatchAlertInvestigationLogger.timestamped("runtimeProvider.recoverActiveSessionIfPossible noActiveSession")
+              MatchAlertInvestigationLogger.timestamped("runtimeProvider.recover noActiveSession")
               continuation.resume(returning: false)
               return
             }
             MatchAlertInvestigationLogger.timestamped(
-              "runtimeProvider.recoverActiveSessionIfPossible failed error=\(String(describing: error))")
+              "runtimeProvider.recover failed")
             continuation.resume(throwing: error)
             return
           }
 
           guard let self, let recoveredSession else {
-            MatchAlertInvestigationLogger.timestamped("runtimeProvider.recoverActiveSessionIfPossible recoveredSession=nil")
+            MatchAlertInvestigationLogger.timestamped("runtimeProvider.recover recoveredSession=nil")
             continuation.resume(returning: false)
             return
           }
@@ -142,11 +144,11 @@ private final class HealthKitMatchRuntimeSessionProvider: NSObject, MatchRuntime
           do {
             try self.attachRecoveredSession(recoveredSession)
             MatchAlertInvestigationLogger.timestamped(
-              "runtimeProvider.recoverActiveSessionIfPossible attachedRecoveredSession startDate=\(recoveredSession.startDate?.timeIntervalSince1970 ?? -1)")
+              "runtimeProvider.recover attachedRecoveredSession")
             continuation.resume(returning: true)
           } catch {
             MatchAlertInvestigationLogger.timestamped(
-              "runtimeProvider.recoverActiveSessionIfPossible attachFailed error=\(String(describing: error))")
+              "runtimeProvider.recover attachFailed")
             continuation.resume(throwing: error)
           }
         }
@@ -162,28 +164,28 @@ private final class HealthKitMatchRuntimeSessionProvider: NSObject, MatchRuntime
     let workoutType = HKObjectType.workoutType()
     switch self.healthStore.authorizationStatus(for: workoutType) {
     case .sharingAuthorized:
-      MatchAlertInvestigationLogger.timestamped("runtimeProvider.requestAuthorizationIfNeeded authorized")
+      MatchAlertInvestigationLogger.timestamped("runtimeProvider.authorization authorized")
       return true
     case .sharingDenied:
-      MatchAlertInvestigationLogger.timestamped("runtimeProvider.requestAuthorizationIfNeeded denied")
+      MatchAlertInvestigationLogger.timestamped("runtimeProvider.authorization denied")
       return false
     case .notDetermined:
-      MatchAlertInvestigationLogger.timestamped("runtimeProvider.requestAuthorizationIfNeeded requesting")
+      MatchAlertInvestigationLogger.timestamped("runtimeProvider.authorization requesting")
       return try await withCheckedThrowingContinuation { continuation in
         self.healthStore.requestAuthorization(toShare: Set([workoutType]), read: Set([workoutType])) { success, error in
           if let error {
             MatchAlertInvestigationLogger.timestamped(
-              "runtimeProvider.requestAuthorizationIfNeeded failed error=\(String(describing: error))")
+              "runtimeProvider.authorization failed")
             continuation.resume(throwing: error)
             return
           }
           MatchAlertInvestigationLogger.timestamped(
-            "runtimeProvider.requestAuthorizationIfNeeded completed success=\(success)")
+            "runtimeProvider.authorization completed success=\(success)")
           continuation.resume(returning: success)
         }
       }
     @unknown default:
-      MatchAlertInvestigationLogger.timestamped("runtimeProvider.requestAuthorizationIfNeeded unknownDefault")
+      MatchAlertInvestigationLogger.timestamped("runtimeProvider.authorization unknownDefault")
       return false
     }
   }
@@ -191,7 +193,7 @@ private final class HealthKitMatchRuntimeSessionProvider: NSObject, MatchRuntime
   func start(title: String?, metadata: [String: String]) async throws {
     guard self.session == nil else { return }
     MatchAlertInvestigationLogger.timestamped(
-      "runtimeProvider.start title=\(title ?? "nil") metadata=\(metadata)")
+      "runtimeProvider.start")
 
     let configuration = HKWorkoutConfiguration()
     configuration.activityType = .other
@@ -221,13 +223,13 @@ private final class HealthKitMatchRuntimeSessionProvider: NSObject, MatchRuntime
     self.startedAt = startDate
     self.update(title: title, metadata: metadata)
     MatchAlertInvestigationLogger.timestamped(
-      "runtimeProvider.start completed startedAt=\(startDate.timeIntervalSince1970)")
+      "runtimeProvider.start completed")
   }
 
   func update(title: String?, metadata: [String: String]) {
     guard let builder else { return }
     MatchAlertInvestigationLogger.timestamped(
-      "runtimeProvider.update title=\(title ?? "nil") metadata=\(metadata)")
+      "runtimeProvider.update")
     var updatedMetadata = metadata
     if let title {
       updatedMetadata[HKMetadataKeyWorkoutBrandName] = title
@@ -238,7 +240,7 @@ private final class HealthKitMatchRuntimeSessionProvider: NSObject, MatchRuntime
   func stop(reason: BackgroundRuntimeEndReason) async throws {
     guard let session, let builder else { return }
     MatchAlertInvestigationLogger.timestamped(
-      "runtimeProvider.stop reason=\(String(describing: reason)) startedAt=\(self.startedAt?.timeIntervalSince1970 ?? -1)")
+      "runtimeProvider.stop reason=\(String(describing: reason))")
 
     self.session = nil
     self.builder = nil
@@ -286,7 +288,7 @@ private final class HealthKitMatchRuntimeSessionProvider: NSObject, MatchRuntime
     self.builder = builder
     self.startedAt = recoveredSession.startDate
     MatchAlertInvestigationLogger.timestamped(
-      "runtimeProvider.attachRecoveredSession startDate=\(recoveredSession.startDate?.timeIntervalSince1970 ?? -1)")
+      "runtimeProvider.attachRecoveredSession")
   }
 }
 
@@ -300,7 +302,7 @@ extension HealthKitMatchRuntimeSessionProvider: HKWorkoutSessionDelegate {
     Task { @MainActor in
       guard self.session === workoutSession else { return }
       MatchAlertInvestigationLogger.timestamped(
-        "runtimeProvider.workoutSession.didChange from=\(fromState.rawValue) to=\(toState.rawValue) date=\(date.timeIntervalSince1970)")
+        "runtimeProvider.workoutSession.didChange from=\(fromState.rawValue) to=\(toState.rawValue)")
       if toState == .running, self.startedAt == nil {
         self.startedAt = date
       }
@@ -311,7 +313,7 @@ extension HealthKitMatchRuntimeSessionProvider: HKWorkoutSessionDelegate {
     Task { @MainActor in
       guard self.session === workoutSession else { return }
       MatchAlertInvestigationLogger.timestamped(
-        "runtimeProvider.workoutSession.didFail error=\(String(describing: error))")
+        "runtimeProvider.workoutSession.didFail")
       self.session = nil
       self.builder = nil
       self.startedAt = nil
@@ -321,7 +323,9 @@ extension HealthKitMatchRuntimeSessionProvider: HKWorkoutSessionDelegate {
 
 extension HealthKitMatchRuntimeSessionProvider: HKLiveWorkoutBuilderDelegate {
   nonisolated func workoutBuilderDidCollectEvent(_ workoutBuilder: HKLiveWorkoutBuilder) {}
-  nonisolated func workoutBuilder(_ workoutBuilder: HKLiveWorkoutBuilder, didCollectDataOf collectedTypes: Set<HKSampleType>) {}
+  nonisolated func workoutBuilder(
+    _ workoutBuilder: HKLiveWorkoutBuilder,
+    didCollectDataOf collectedTypes: Set<HKSampleType>) {}
 }
 
 /// Keeps Match mode alive with a workout-backed runtime session while an unfinished
@@ -365,10 +369,9 @@ final class BackgroundRuntimeSessionController: NSObject {
 
   /// Returns the runtime controller appropriate for the current process.
   ///
-  /// UI tests and explicitly disabled environments receive a no-op provider so
-  /// test runs can exercise lifecycle logic without creating real workout
-  /// sessions.
+  /// Only Debug builds can substitute the test runtime for HealthKit.
   static func makeForCurrentEnvironment() -> BackgroundRuntimeSessionController {
+    #if DEBUG
     let process = ProcessInfo.processInfo
     let isExplicitUITestProcess = process.environment["REFWATCH_UI_TEST_PROCESS"] == "1"
       && process.arguments.contains("--refwatch-ui-testing")
@@ -378,6 +381,7 @@ final class BackgroundRuntimeSessionController: NSObject {
     {
       return BackgroundRuntimeSessionController(provider: UITestMatchRuntimeSessionProvider())
     }
+    #endif
     return BackgroundRuntimeSessionController()
   }
 
@@ -390,7 +394,7 @@ final class BackgroundRuntimeSessionController: NSObject {
   /// unfinished match metadata.
   func begin(kind: BackgroundRuntimeActivityKind, title: String?, metadata: [String: String]) {
     MatchAlertInvestigationLogger.timestamped(
-      "runtimeController.begin kind=\(String(describing: kind)) title=\(title ?? "nil") metadata=\(metadata) status=\(String(describing: self.status))")
+      "runtimeController.begin kind=\(kind.rawValue)")
     self.pendingStopReason = .cancelled
     self.desiredRuntime = DesiredRuntime(kind: kind, title: title, metadata: metadata)
     self.requestReconcile()
@@ -416,7 +420,7 @@ final class BackgroundRuntimeSessionController: NSObject {
   /// should be finished or discarded when shutdown completes.
   func end(reason: BackgroundRuntimeEndReason) {
     MatchAlertInvestigationLogger.timestamped(
-      "runtimeController.end reason=\(String(describing: reason)) status=\(String(describing: self.status)) hasActiveSession=\(self.provider.hasActiveSession)")
+      "runtimeController.end reason=\(String(describing: reason))")
     self.desiredRuntime = nil
     self.pendingStopReason = reason
     self.requestReconcile()
@@ -424,7 +428,7 @@ final class BackgroundRuntimeSessionController: NSObject {
 
   private func requestReconcile() {
     MatchAlertInvestigationLogger.timestamped(
-      "runtimeController.requestReconcile status=\(String(describing: self.status)) hasDesiredRuntime=\(self.desiredRuntime != nil) hasActiveSession=\(self.provider.hasActiveSession) taskActive=\(self.reconcileTask != nil)")
+      "runtimeController.requestReconcile alreadyQueued=\(self.reconcileTask != nil)")
     self.needsReconcile = true
     guard self.reconcileTask == nil else { return }
 
@@ -440,7 +444,7 @@ final class BackgroundRuntimeSessionController: NSObject {
 
   private func reconcileNow() async {
     MatchAlertInvestigationLogger.timestamped(
-      "runtimeController.reconcileNow.begin status=\(String(describing: self.status)) hasDesiredRuntime=\(self.desiredRuntime != nil) hasActiveSession=\(self.provider.hasActiveSession)")
+      "runtimeController.reconcileNow.begin active=\(self.provider.hasActiveSession)")
     do {
       if let desiredRuntime = self.desiredRuntime {
         if self.provider.hasActiveSession {
@@ -499,7 +503,7 @@ final class BackgroundRuntimeSessionController: NSObject {
       self.status = .failed
       self.lastError = error
       MatchAlertInvestigationLogger.timestamped(
-        "runtimeController.reconcileNow.failed error=\(String(describing: error))")
+        "runtimeController.reconcileNow.failed")
     }
   }
 }
