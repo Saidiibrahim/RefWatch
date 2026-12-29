@@ -1,5 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { alice, clientId, eventBody, issuer, signedRequest, webhookSecret } from "../integration/fixtures/workos";
+import { createApp } from "../src/app";
 import worker from "../src/index";
+import { testRuntime } from "./helpers/runtime";
 
 const bindings = {
   REFWATCH_ENV: "staging",
@@ -69,5 +72,21 @@ describe("emergency write gate", () => {
       { ...bindings, WORKOS_EVENTS_MODE: "enabled", WORKOS_WEBHOOK_SECRET: "test-signing-secret" },
     );
     expect(response.status).toBe(400);
+  });
+
+  it.each([
+    ["client ID", { workosIssuer: issuer }],
+    ["issuer", { workosClientId: clientId }],
+  ] as const)("returns a retryable 503 before database access when the WorkOS %s is missing", async (_, config) => {
+    const runtime = testRuntime({ ...config, lifecycleEnabled: true, workosWebhookSecret: webhookSecret });
+    const withDb = vi.spyOn(runtime, "withDb");
+    const body = eventBody(alice, "user.updated", "MissingConfig", new Date().toISOString());
+    const response = await createApp().request("/webhooks/workos", signedRequest(body), runtime);
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get("Retry-After")).toBe("300");
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    await expect(response.json()).resolves.toEqual({ error: "service_unavailable" });
+    expect(withDb).not.toHaveBeenCalled();
   });
 });
