@@ -1,5 +1,7 @@
 # PLAN_sa-npl-2026-readiness
 
+> Historical plan and test record. Read the source and command paths at baseline `9241a79`. For WorkOS candidate operations, use the [release procedure](../../../references/refwatch-release.md).
+
 ## Purpose / Big Picture
 Prepare RefWatch for official South Australian competitions in 2026 by shipping a canonical reference catalog for teams (Men + State Leagues + WNPL), structured disciplinary reference tables, and app-level import + event metadata alignment needed for compliance checks.
 

@@ -1,5 +1,7 @@
 # Backend Migration and Cutover
 
+**Historical procedure · beta.4 at `9241a79`.** The following describes the previous closed production target and its July receipts. Its operators have been retired from this branch. Use the [WorkOS release procedure](refwatch-release.md) for the [restricted pilot](../exec-plans/active/backend-simplification/TASK_04_release.md). Keep prior approvals with the old artifacts.
+
 This runbook governs the greenfield production launch on Clerk authentication,
 the Cloudflare Workers/Hono API in `api/`, and PlanetScale Postgres. It also
 retains the stateful Supabase-migration procedures as historical/future tooling.

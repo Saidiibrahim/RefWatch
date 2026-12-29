@@ -1,5 +1,7 @@
 # RefWatch Codebase Architecture — v1 Prompt Record
 
+> Historical image and prompt from July 2026. The Clerk-era implementation can be inspected at `9241a79`. See the [current architecture](../../../../ARCHITECTURE.md) for WorkOS and the shared Hono runtime.
+
 ## Artifact
 
 - Image: `refwatch-codebase-architecture.png`

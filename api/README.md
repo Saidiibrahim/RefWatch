@@ -26,7 +26,7 @@ Run `npm run test:contracts:node` or `npm run test:contracts:worker` to isolate 
 
 ## Sign in with the sandbox account
 
-For interactive development, `npm run dev:pilot -- --ios` starts the bundled Worker and a **disposable local database**. It installs a Debug build with a separate bundle ID on the selected iPhone simulator. Open Device Hub to see that simulator. Leave the command running. Sign in using the verified sandbox email and password, then sign out in Settings when done. Ctrl+C closes that app and discards the database. A new run creates a new account store, so do not use this for real matches.
+For interactive development, `npm run dev:pilot -- --ios` starts the bundled Worker and a **disposable local database**. It installs a Debug build with a separate bundle ID on the selected iPhone simulator. Open Device Hub to see that simulator. Run one launcher at a time on this Mac. Invocations share a build directory and stopping a second launcher on the same simulator could close the first app. Leave the command running. Sign in using the verified sandbox email and password, then sign out in Settings when done. Ctrl+C closes that app and discards the database. A new run creates a new account store, so do not use this for real matches.
 
 On this development Mac the helper already has a local configuration. For a new workstation, follow [installation](../docs/references/getting-started/installation.md), install dependencies as above and create a private, ignored `api/.pilot.local.json` with just the following fields.
 

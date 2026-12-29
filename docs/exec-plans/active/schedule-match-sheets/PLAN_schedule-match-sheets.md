@@ -1,5 +1,7 @@
 # PLAN_schedule-match-sheets
 
+> Historical plan and test record. Read the source and command paths at baseline `9241a79`. For WorkOS candidate operations, use the [release procedure](../../../references/refwatch-release.md).
+
 > Superseded for current product behavior on 2026-03-30 by `docs/exec-plans/active/match-sheet-import/PLAN_match-sheet-import.md`.
 > This historical plan still describes the original two-sided readiness contract and should be treated as implementation history, not the current user-facing match-sheet contract.
 

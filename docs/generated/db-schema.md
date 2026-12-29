@@ -1,15 +1,46 @@
 # Database Schema Snapshot
 
-Preliminary source-of-truth inventory for migration planning: live Supabase MCP readback on `2026-07-14` (not repository migration parsing). It is not the final cutover snapshot.
+## WorkOS candidate catalog · 29 December 2026
+
+Source of truth for this candidate is the [Drizzle schema](../../api/src/db/schema.ts), the [migration journal and SQL](../../api/src/db/migrations), and the effective catalog inspected by the [local upgrade test](../../api/integration/upgrade.database.test.ts). PostgreSQL 18.7 produced identical definitions from a fresh database and an upgrade from `0017`. Repeating the migration changed neither history nor the catalog. [Upgrade evidence](../exec-plans/active/backend-simplification/evidence/upgrade.md)
+
+| Migration | Change |
+| --- | --- |
+| `0018` | WorkOS activation and immutable lifecycle receipts, plus provider-specific app-user fields and identity admission guards. |
+| `0019` | Explicit match-event sequence and uniqueness within each match. Historical events can retain a null sequence. |
+| `0020` | Validated constraint sealing ledger capture. |
+| `0021` | Account deletion requests and completion receipts. |
+| `0022` | Owner-scoped match deletion intents that survive a late upload. |
+
+| Catalog object | Previous live readback at `0017` | WorkOS candidate rehearsed locally at `0022` |
+| --- | ---: | ---: |
+| Public tables | 36 | 40 |
+| Public columns | 383 | 405 |
+| Migration history rows | 18 | 23 |
+| Mutation capture triggers before optional removal | 23 | 23 |
+
+The rehearsal preserved all 18 historical migration rows, the prior identity receipt and activation, and the 5 competition and 54 team reference rows. The WorkOS activation guard refused a database with historical accounts. The optional capture-trigger removal has its own rehearsal and retains archived ledger tables and records. [Capture retirement evidence](../exec-plans/active/backend-simplification/evidence/phase-06-measurements.md)
+
+Run `npm run test:db` from `api/` to regenerate the inspected counts from disposable PostgreSQL. Compare the catalog and migration history printed by the upgrade test. An isolated live readiness check must separately verify the intended schema, database marker, branch, grants, and WorkOS environment. [Release procedure](../references/refwatch-release.md)
+
+## PlanetScale production check · 29 December 2026
+
+The [Phase 01 primary readback](../exec-plans/active/backend-simplification/evidence/phase-01.md#live-readback) found 36 public tables, 383 columns, 18 migration records and the expected 0017 SQL hash at ID 18. The nullable profile timestamp and 23 enabled mutation capture triggers were present. Zero epochs were recorded. The production marker, branch and verified greenfield activation matched. These targeted checks do not replace the July full catalog verification.
+
+## Historical Supabase and rehearsal snapshot · 14 July 2026
+
+The following records describe the source and rehearsal examined before the [greenfield decision](../exec-plans/active/backend-platform-migration/evidence/2026-07-20-greenfield-cutover-authorization.md). That decision excluded these historical records from import. [Retirement inventory](../exec-plans/active/backend-simplification/evidence/retirement.md)
+
+Source for the historical inventory was a live Supabase MCP readback on 14 July 2026.
 
 - Provider: the live RefWatch Supabase project
 - Evidence method: MCP-backed schema/column, row-count, and RLS introspection
 - Read back on: `2026-07-14`
 - Schema: `public`
 
-Repository SQL migrations are historical intent and may not match the live provider. The most important confirmed drift is identity: live `public.users` has an internal UUID `id`, but it does **not** have a `clerk_user_id` column. A Clerk-subject-to-internal-ID mapping therefore has to be created and backfilled during migration; existing internal UUIDs must be preserved.
+The July source catalog gave `public.users` an internal UUID `id` and had no `clerk_user_id` column. The observed provider schema differed from some repository migration assumptions.
 
-## Cutover-critical live evidence
+### Historical live row counts
 
 All preliminary live row counts were captured in one SQL statement on 2026-07-14. The
 cutover-critical non-zero counts are:
@@ -34,9 +65,7 @@ cutover-critical non-zero counts are:
 | `workout_presets` | 20 |
 | `workout_sessions` | 1 |
 
-The remaining 22 public tables were empty. Supabase Auth contained 43 users,
-so one auth identity had no `public.users` profile. Its migration disposition
-and every Clerk-subject mapping remain explicit production gates.
+The remaining 22 public tables were empty. Supabase Auth contained 43 users, one without a `public.users` profile.
 
 Nine live public tables had RLS disabled:
 
@@ -50,16 +79,13 @@ Nine live public tables had RLS disabled:
 - `feedback_attachments`
 - `ai_usage_daily`
 
-This is an active security risk while any client can still reach Supabase directly. It must not be treated as authorization evidence for the target system. PlanetScale has no Supabase RLS boundary; the Worker must enforce user ownership on every query and mutation using the internal app-user ID resolved from the verified Clerk token.
+Any still-reachable legacy table with RLS disabled remains an exposure. [Security risk](../SECURITY.md#historical-supabase-exposure)
 
-## Reference catalog
+### Reference catalog
 
-The four `reference_*` tables are present in the live Supabase source. The
-PlanetScale/Drizzle target currently ports all four and seeds the competition
-and team catalog idempotently. The catalog remains global and read-only through
-authenticated Worker endpoints.
+The historical source contained four `reference_*` tables. The Drizzle schema retains those tables and seeds the global competition and team catalog. The catalog is read-only through authenticated endpoints.
 
-## Public Enums
+### Public enums in the historical Supabase catalog
 - `ai_message_role`
 - `assessment_mood`
 - `coaching_session_type`
@@ -80,7 +106,7 @@ authenticated Worker endpoints.
 - `workout_segment_purpose`
 - `workout_state`
 
-## Public Tables
+### Public tables in the historical Supabase catalog
 - `ai_attachments`
 - `ai_messages`
 - `ai_threads`
@@ -121,63 +147,6 @@ authenticated Worker endpoints.
 - `workout_session_metrics`
 - `workout_sessions`
 
-## Regeneration
-Preferred while Supabase remains the migration source:
+### July PlanetScale rehearsal
 
-1. Use `refwatch-database` MCP `execute_sql` to introspect current live schema objects:
-
-```sql
-select t.typname as enum_name
-from pg_type t
-join pg_namespace n on n.oid = t.typnamespace
-where n.nspname = 'public'
-  and t.typtype = 'e'
-order by t.typname;
-```
-
-```sql
-select table_name
-from information_schema.tables
-where table_schema = 'public'
-  and table_type = 'BASE TABLE'
-order by table_name;
-```
-
-2. Also read back `public.users` columns, core table counts, and `pg_class.relrowsecurity` for every public table. Regenerate this file from the same live evidence session, keeping lists sorted and timestamping the result.
-
-Secondary fallback (only if MCP is unavailable): migration-derived parsing from repository root. Label fallback output as unverified; do not use it for a production cutover decision.
-
-```bash
-# Enumerations
-rg --no-filename -o -i "create type public\.[a-z0-9_]+" RefWatchiOS/Core/Platform/Supabase/migrations/*.sql \
-  | awk -F'public\\.' '{print tolower($2)}' \
-  | sort -u
-
-# Tables
-rg --no-filename -o -i "create table if not exists public\.[a-z0-9_]+" RefWatchiOS/Core/Platform/Supabase/migrations/*.sql \
-  | sed -E 's/create table if not exists public\\.//' \
-  | tr '[:upper:]' '[:lower:]' \
-  | sort -u
-```
-
-## PlanetScale target status
-
-- Target dialect: PlanetScale Postgres, not MySQL/Vitess.
-- Target schema definition: `api/src/db/schema.ts`.
-- Generated target migration: `api/src/db/migrations/`.
-- Runtime access path: Cloudflare Hyperdrive binding; direct `DATABASE_URL` is reserved for local fallback and migration tooling.
-- Authorization replacement: API-level owner filtering derived from Clerk authentication; no client-supplied owner is authoritative.
-- Disposable rehearsal branch: `cutover-rehearsal-20260714` in PlanetScale
-  database `refwatch`; all six migrations applied and provider readback found
-  26 public tables, five required legacy/reference tables, five reference
-  competitions, and 54 reference teams.
-- Staging Worker/Hyperdrive reaches that disposable branch and passes `select 1`;
-  this is target connectivity, not source-schema or production proof. Global
-  rehearsal hashes match for the 5/54 reference catalog business columns, 30
-  disciplinary codes, 3 rules, and 20 creator-free workout presets.
-- Production `main` was not changed. Remaining data import, identity mapping,
-  full referential/count checks, production Hyperdrive/Worker deployment, and
-  cutover are not complete.
-- A fresh `REPEATABLE READ, READ ONLY` Supabase snapshot and final delta export
-  are mandatory immediately before production import; this preliminary document
-  cannot satisfy that gate.
+The isolated `cutover-rehearsal-20260714` branch applied the first six migrations and had 26 public tables. Its reference hashes matched for five competitions, 54 teams, 30 disciplinary codes, three disciplinary rules, and 20 creator-free workout presets. The staging Worker reached that branch through Hyperdrive. The production historical marker and the independent candidate rehearsal are recorded above.

@@ -10,7 +10,8 @@ WatchOS owns match/timer continuity and does not host the live assistant/OpenAI 
 ## Core Services
 - `TimerManager` controls match and period clocks, publishes state, and emits semantic lifecycle haptic cues through injected adapters rather than calling WatchKit directly.
 - `MatchHistoryService` stores recent matches and supports restoration.
-- `PenaltyManager` encapsulates foul tracking and notifications.
+- `PenaltyManager` tracks shootout order, decisions and Undo. The Watch shows one pair of controls for the active side. Turn identity and elapsed time reject stale or duplicate taps. Closing a decided shootout requires a separate action.
+- `MatchOptionsView` asks before discarding the active match. Abandon routes to Full Time for review. Discard clears the local draft, active snapshot and runtime session without generating a result or persisting a fresh kickoff.
 - `BackgroundRuntimeSessionController` manages an `HKWorkoutSession`-backed Match Mode runtime while a match is unfinished.
   - Required watch bundle metadata is `WKBackgroundModes = [workout-processing]` only. Match Mode does not depend on background audio, Apple Music, or media playback.
   - Scope includes kickoff waiting, in-play, paused, `PendingPeriodBoundaryDecision`, halftime waiting, halftime, second-half waiting, ET waiting, penalty waiting, active penalties, and the full-time screen before final completion/reset.

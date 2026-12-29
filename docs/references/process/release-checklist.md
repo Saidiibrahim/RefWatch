@@ -1,14 +1,16 @@
 # Release Checklist
 
-Use this checklist for both watchOS and iOS releases. Keep the working tree clean and ensure CI is green before cutting a release.
+Use this checklist for Apple app packaging and acceptance. The [WorkOS pilot runbook](../refwatch-release.md) owns backend setup, access, staged delivery, and recovery.
 
 ## Pre-Release Validation
-- [ ] Confirm CI is green on the release branch.
+- [ ] Verify API CI for the release revision and capture the Apple build and test receipts separately.
 - [ ] Verify watchOS and iOS builds succeed on the target Xcode version.
 - [ ] Run unit and UI tests for iOS and watchOS (simulator or device).
-- [ ] Smoke test core flows: match start/pause/halftime/resume/end.
+- [ ] Inspect the Release iPhone bundle and embedded Watch app. Confirm the approved production client, HTTPS API origin and native callback. Check that the staging values are empty and synthetic sign-in, checkpoint and workout overrides are absent from the executables. Launch arguments cannot fill missing Release configuration.
+- [ ] Smoke test match start, pause, halftime, resume and completion.
 - [ ] Smoke test lifecycle haptics: natural period boundary cue, halftime-expiry cue, repeating alert until acknowledgment, and no duplicate/late pulses after manual transition, abandonment, reset, finalize, interruption, or backgrounding.
-- [ ] Smoke test account/assistant flows (login, image attach, streamed reply, post-match review).
+- [ ] Verify invitation, hosted **Sign In**, native return, and account admission. Pair the watch before kickoff and confirm the final result syncs.
+- [ ] Smoke test image attachment, streamed reply, and post-match review.
 
 ## Versioning & Changelog
 - [ ] Update `CHANGELOG.md` with user-facing highlights.
@@ -17,8 +19,8 @@ Use this checklist for both watchOS and iOS releases. Keep the working tree clea
 
 ## Documentation
 - [ ] Update DocC articles/tutorials if APIs changed.
-- [ ] Refresh `docs/features/` guides for new user-visible behavior.
-- [ ] Ensure `docs/glossary.md` reflects any terminology updates.
+- [ ] Refresh `docs/product-specs/` guides for new user-visible behavior.
+- [ ] Ensure [the glossary](../glossary.md) reflects any terminology updates.
 - [ ] Update the assistant spec/reference/architecture docs whenever the assistant transport, model tier, or attachment flow changes.
 
 ## Assets & Localization
@@ -32,7 +34,7 @@ Use this checklist for both watchOS and iOS releases. Keep the working tree clea
 - [ ] Inspect the iOS app bundle and confirm no `OPENAI_API_KEY` value is embedded in the shipped app Info.plist or build settings.
 - [ ] Validate the assistant server proxy path with a real image question on iPhone 15 Pro Max and confirm the response streams back from the backend proxy.
 - [ ] Install the release-candidate build on target hardware and run a quick sanity check.
-- [ ] Validate lifecycle haptic feel on Apple Watch Series 9 (45mm); simulator/build evidence alone is not sufficient for tactile sign-off.
+- [ ] Validate lifecycle haptic feel on Apple Watch Series 9 (45 mm) with the target signed build.
 - [ ] Confirm repeating lifecycle alerts stop and stay dismissed when RefWatch becomes inactive, backgrounds, or relaunches.
 
 ## Release & Tagging

@@ -6,6 +6,8 @@ title: Validate tests and handoff verification package
 phase: Phase 4 - Validation & Handoff
 ---
 
+> Historical plan and test record. Read the source and command paths at baseline `9241a79`. For WorkOS candidate operations, use the [release procedure](../../../references/refwatch-release.md).
+
 ## Objective
 Run tests for changed areas and provide MCP SQL verification checklist for next coding agent.
 

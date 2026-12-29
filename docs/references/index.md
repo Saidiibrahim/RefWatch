@@ -1,22 +1,27 @@
-# References Index
+# References
 
-Operational runbooks, onboarding material, and supporting references live here.
+## Getting started
 
-## Getting Started
-- `getting-started/installation.md`
-- `getting-started/running.md`
+- [Installation and tooling](getting-started/installation.md)
+- [Running the Apple apps](getting-started/running.md)
+- [Testing strategy](testing/strategy.md)
 
-## Process
-- `process/contributing.md`
-- `process/code-style.md`
-- `process/release-checklist.md`
-- `process/diagnostics.md`
+## Release and maintenance
 
-## Technical References
-- `testing/strategy.md`
-- `backend-migration-cutover.md`
-- `openai_responses_api.md`
-- `glossary.md`
-- `project-rename.md`
+- [WorkOS pilot release and recovery](refwatch-release.md)
+- [Apple app release checklist](process/release-checklist.md)
+- [Diagnostics](process/diagnostics.md)
+- [Contributing](process/contributing.md)
+- [Code style](process/code-style.md)
 
-For API-level tutorials, build the DocC catalog in `Documentation/RefWatch.docc`.
+## Technical references
+
+- [OpenAI Responses integration](openai_responses_api.md)
+- [Glossary](glossary.md)
+- [DocC catalog](../../Documentation/RefWatch.docc)
+
+## History
+
+- [Legacy migration and cutover record](backend-migration-cutover.md), based on the Clerk-era source at `9241a79`.
+- [Retired implementation paths](../exec-plans/active/backend-simplification/evidence/retirement.md).
+- [Project rename record](project-rename.md).

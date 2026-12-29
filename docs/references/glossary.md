@@ -1,13 +1,14 @@
 # Glossary
 
-- **Match Face**: Visual layout rendered inside `TimerView` showing match state.
-- **Period Time Remaining**: Countdown for current period; resets each half.
-- **Stoppage Time**: Additional time added for pauses or penalties.
-- **Penalty Window**: Time interval during which penalties remain active.
-- **Assistant Feed**: Aggregated AI responses shown in the Assistant tab.
-- **Backend Sync**: Offline-first synchronization from iOS through the authenticated Cloudflare Worker to PlanetScale Postgres.
-- **Clerk Subject**: String authentication identity from a verified Clerk session token; it is not an internal app UUID.
-- **App User ID**: Internal UUID returned by `/api/me` and used by the Worker for owner-scoped persistence.
-- **Legacy Supabase**: Source provider and contract/migration evidence retained temporarily for data migration and rollback; not the target architecture.
-- **TimerFaceStyle**: Enum representing watch timer face options (`standard`, etc.).
-- **MatchHistoryEntry**: Model encapsulating a completed match summary.
+- **Match face** displays live match state in `TimerView`.
+- **Period time remaining** counts down within one period and resets for the next.
+- **Stoppage time** accounts for interruptions during a period.
+- **Penalty window** is the interval in which a recorded suspension remains active.
+- **Assistant feed** displays chat messages and streamed responses on iPhone.
+- **WorkOS subject** is the opaque account identifier in a verified AuthKit session.
+- **App user ID** is the internal UUID returned by `/api/me`. The backend uses it as the owner and iPhone uses it to partition offline stores.
+- **Admission** is the operator’s explicit mapping of a verified WorkOS subject to a RefWatch account.
+- **Backend sync** sends account-owned changes from iPhone SwiftData to Hono on Workers and PlanetScale Postgres.
+- **Watch delivery receipt** confirms that the phone has durably saved a result for the matching owner. The watch retains the pending transfer until it receives this receipt.
+- **Saved for Recovery** lists local match drafts with unresolved remote conflicts. An export preserves a copy of the recorded match without its owner ID.
+- **Legacy Supabase** is the former backend. Its SQL and migration evidence are historical. Some persisted or wire fields retain their original names for compatibility.

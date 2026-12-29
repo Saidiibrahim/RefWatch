@@ -1,5 +1,7 @@
 # PLAN_backend-platform-migration
 
+**Historical plan · beta.4 at `9241a79`.** This record preserves the former migration, closed launch and activation history. [WorkOS candidate and remaining gates](../backend-simplification/PLAN_backend-simplification.md) · [Current release procedure](../../../references/refwatch-release.md)
+
 ## Purpose / Big Picture
 Launch RefWatch as a clean greenfield production system on Clerk authentication,
 a Cloudflare Workers/Hono API, and PlanetScale Postgres while preserving the

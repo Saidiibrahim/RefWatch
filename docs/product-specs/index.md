@@ -2,6 +2,7 @@
 
 Canonical feature intent and expected behavior.
 
+- [Account access](account-access.md)
 - `match-setup.md`
 - `match-timer.md`
 - `scheduled-match-sheets.md`

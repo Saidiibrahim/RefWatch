@@ -6,6 +6,8 @@ title: Refresh previews and validation for optional per-side sheets
 phase: Implementation and validation
 ---
 
+> Historical plan and test record. Read the source and command paths at baseline `9241a79`. For WorkOS candidate operations, use the [release procedure](../../../references/refwatch-release.md).
+
 - [x] Keep the signed-in preview harness and typed import fixtures from the earlier preview wave.
 - [x] Refresh preview naming and seeded saved-result fixtures so they no longer describe persisted imported sheets as `draft` user-facing states.
 - [x] Update the upcoming-match and import UI to use optional-sheet actions only (`Add Manually`, `Edit`, `Import/Replace Screenshots`, `Remove Sheet`).
