@@ -19,16 +19,16 @@ final class TeamRecord {
   /// Stable key for teams imported from federation reference catalogs.
   var referenceKey: String?
 
-  /// Supabase user id that owns this record once identity sync succeeds.
+  /// RefWatch account ID, under the original persisted property name.
   var ownerSupabaseId: String?
 
   /// Timestamp captured the last time a local mutation occurred (for sync ordering).
   var lastModifiedAt: Date
 
-  /// Timestamp reported by Supabase (`teams.updated_at`) the last time we pulled remote data.
+  /// Timestamp reported by the API (`teams.updated_at`) the last time we pulled remote data.
   var remoteUpdatedAt: Date?
 
-  /// Indicates the record (or one of its children) needs to be pushed to Supabase.
+  /// Indicates the record (or one of its children) needs to be sent to the API.
   var needsRemoteSync: Bool
 
   @Relationship(deleteRule: .cascade, inverse: \PlayerRecord.team)

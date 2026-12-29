@@ -1,28 +1,28 @@
 //
-//  BackendScheduleSyncBacklogStore.swift
+//  BackendTeamSyncBacklogStore.swift
 //  RefWatchiOS
 //
-//  Persists pending scheduled match deletion identifiers so the repository can
-//  retry remote deletions when connectivity resumes.
+//  Persists pending team deletion identifiers so the repository can retry
+//  remote deletions when connectivity returns.
 //
 
 import Foundation
 
-protocol ScheduleSyncBacklogStoring: AnyObject {
+protocol TeamLibrarySyncBacklogStoring: AnyObject {
   func loadPendingDeletionIDs() -> Set<UUID>
   func addPendingDeletion(id: UUID)
   func removePendingDeletion(id: UUID)
   func clearAll()
 }
 
-final class BackendScheduleSyncBacklogStore: ScheduleSyncBacklogStoring {
+final class BackendTeamSyncBacklogStore: TeamLibrarySyncBacklogStoring {
   private let defaults: UserDefaults
   private let key: String
-  private let queue = DispatchQueue(label: "com.refzone.supabase.schedule.backlog")
+  private let queue = DispatchQueue(label: "ai.ibby.refwatch.teamlibrary.backlog")
 
   init(defaults: UserDefaults = .standard, scope: String? = nil) {
     self.defaults = defaults
-    key = scope.map { "RefWatch.accounts.\($0).scheduleBacklog" } ?? "com.refzone.supabase.schedule.pendingdeletes"
+    key = scope.map { "RefWatch.accounts.\($0).teamBacklog" } ?? "com.refzone.supabase.teamlibrary.pendingdeletes"
   }
 
   func loadPendingDeletionIDs() -> Set<UUID> {

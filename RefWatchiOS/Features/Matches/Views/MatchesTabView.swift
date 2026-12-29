@@ -378,9 +378,9 @@ extension MatchesTabView {
   private func deleteScheduledMatch(id: UUID) {
     do {
       try self.scheduleStore.delete(id: id)
-      AppLog.schedule.info("Deleted scheduled match: \(id.uuidString, privacy: .public)")
+      AppLog.schedule.info("Deleted a scheduled match")
     } catch {
-      AppLog.schedule.error("Failed to delete scheduled match: \(error.localizedDescription, privacy: .public)")
+      AppLog.schedule.error("Failed to delete scheduled match")
       self.deleteError = error.localizedDescription
     }
   }

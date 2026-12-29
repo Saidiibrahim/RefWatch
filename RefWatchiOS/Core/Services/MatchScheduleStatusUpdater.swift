@@ -27,15 +27,14 @@ final class MatchScheduleStatusUpdater: MatchScheduleStatusUpdating {
     let schedules = self.scheduleStore.loadAll()
     guard var schedule = schedules.first(where: { $0.id == scheduledId }) else {
       #if DEBUG
-      AppLog.connectivity.debug(
-        "No schedule found for \(scheduledId.uuidString, privacy: .public) - skipping in-progress update")
+      AppLog.connectivity.debug("Skipping a status update without a local schedule")
       #endif
       return
     }
     schedule.status = .inProgress
     try self.scheduleStore.save(schedule)
     #if DEBUG
-    AppLog.connectivity.debug("➡️ Marked schedule \(scheduledId.uuidString, privacy: .public) as in_progress")
+    AppLog.connectivity.debug("Marked a schedule as in_progress")
     #endif
   }
 
@@ -46,14 +45,12 @@ final class MatchScheduleStatusUpdater: MatchScheduleStatusUpdating {
       // Schedule not found - this is OK for manually created matches that
       // were never scheduled through the library system
       #if DEBUG
-      AppLog.connectivity.debug(
-        "No schedule found for \(scheduledId.uuidString, privacy: .public) - likely manual match; skipping status update")
+      AppLog.connectivity.debug("Skipping a status update without a local schedule")
       NotificationCenter.default.post(
         name: .syncFallbackOccurred,
         object: nil,
         userInfo: [
           "context": "ios.scheduleUpdater.notFound",
-          "scheduledId": scheduledId.uuidString,
         ])
       #endif
       return
@@ -64,7 +61,7 @@ final class MatchScheduleStatusUpdater: MatchScheduleStatusUpdating {
     try self.scheduleStore.save(schedule)
 
     #if DEBUG
-    AppLog.connectivity.debug("✅ Marked schedule \(scheduledId.uuidString, privacy: .public) as completed")
+    AppLog.connectivity.debug("Marked a schedule as completed")
     #endif
   }
 }

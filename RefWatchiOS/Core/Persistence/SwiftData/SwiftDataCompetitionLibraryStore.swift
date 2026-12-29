@@ -17,7 +17,7 @@ import SwiftData
 final class SwiftDataCompetitionLibraryStore: CompetitionLibraryStoring {
   private let container: ModelContainer
   private let auth: AuthStateProviding
-  private let log = AppLog.supabase
+  private let log = AppLog.library
   private let changesSubject = PassthroughSubject<[CompetitionRecord], Never>()
 
   /// Computed property to access the main context
@@ -72,7 +72,6 @@ final class SwiftDataCompetitionLibraryStore: CompetitionLibraryStoring {
     self.context.insert(record)
     try self.context.save()
 
-    self.log.info("Created competition: \(name, privacy: .public)")
     self.notifyChanges()
 
     return record
@@ -88,7 +87,6 @@ final class SwiftDataCompetitionLibraryStore: CompetitionLibraryStoring {
 
     try self.context.save()
 
-    self.log.info("Updated competition: \(competition.name, privacy: .public)")
     self.notifyChanges()
   }
 
@@ -100,7 +98,6 @@ final class SwiftDataCompetitionLibraryStore: CompetitionLibraryStoring {
     self.context.delete(competition)
     try self.context.save()
 
-    self.log.info("Deleted competition: \(competition.name, privacy: .public)")
     self.notifyChanges()
   }
 
@@ -115,7 +112,7 @@ final class SwiftDataCompetitionLibraryStore: CompetitionLibraryStoring {
   }
 
   func refreshFromRemote() async throws {
-    // SwiftData store does not talk to remote directly; Supabase repository handles pulls.
+    // The sync repository pulls remote changes.
   }
 
   // MARK: - Internal Helpers
@@ -127,7 +124,7 @@ final class SwiftDataCompetitionLibraryStore: CompetitionLibraryStoring {
       self.changesSubject.send(all)
     } catch {
       self.log.error(
-        "Failed to load competitions for change notification: \(error.localizedDescription, privacy: .public)")
+        "Failed to load competitions for change notification")
     }
   }
 

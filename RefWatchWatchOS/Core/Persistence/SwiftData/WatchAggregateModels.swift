@@ -259,7 +259,7 @@ extension AggregateScheduleRecord {
     do {
       return try matchSheetDecoder.decode(ScheduledMatchSheet.self, from: data)
     } catch {
-      log.error("Failed to decode watch aggregate match sheet data: \(error.localizedDescription, privacy: .public)")
+      log.error("Failed to decode watch aggregate match sheet data")
       return nil
     }
   }

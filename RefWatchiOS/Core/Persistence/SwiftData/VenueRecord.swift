@@ -3,7 +3,7 @@
 //  RefWatchiOS
 //
 //  SwiftData persistence model for venues.
-//  Tracks local state and sync metadata for Supabase integration.
+//  Tracks local state and sync metadata for the API.
 //
 
 import Foundation
@@ -12,7 +12,7 @@ import SwiftData
 /// SwiftData model for persisting venues locally with sync metadata
 @Model
 final class VenueRecord {
-    /// Unique identifier (matches Supabase venue.id)
+    /// Unique identifier (matches the remote venue.id)
     @Attribute(.unique) var id: UUID
 
     /// Venue name
@@ -30,16 +30,16 @@ final class VenueRecord {
     /// Longitude coordinate for map integration (optional)
     var longitude: Double?
 
-    /// Supabase user ID who owns this venue
+    /// RefWatch account ID for this venue
     var ownerSupabaseId: String?
 
     /// Local modification timestamp (used for conflict resolution)
     var lastModifiedAt: Date
 
-    /// Remote updated_at timestamp from Supabase (cursor for incremental sync)
+    /// Remote updated_at timestamp from the API (cursor for incremental sync)
     var remoteUpdatedAt: Date?
 
-    /// Flag indicating this record needs to be pushed to Supabase
+    /// Flag indicating this record needs to be sent to the API
     var needsRemoteSync: Bool
 
     /// Initialize a new venue record

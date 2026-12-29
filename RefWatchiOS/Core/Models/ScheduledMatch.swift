@@ -28,7 +28,7 @@ struct ScheduledMatch: Identifiable, Codable, Hashable {
     var notes: String?
     var status: Status = .scheduled
 
-    /// Supabase metadata. Optional so JSON imports with older payloads continue to decode.
+    /// Remote sync metadata. Optional so JSON imports with older payloads continue to decode.
     var ownerSupabaseId: String?
     var remoteUpdatedAt: Date?
     var needsRemoteSync: Bool = false
@@ -103,7 +103,7 @@ extension ScheduledMatch.Status {
     }
 
     /// Encode status to database snake_case format.
-    /// Ensures consistency with Supabase schema expectations.
+    /// Ensures consistency with the API schema.
     var databaseValue: String {
         switch self {
         case .scheduled:

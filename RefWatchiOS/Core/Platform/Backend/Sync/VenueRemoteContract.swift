@@ -2,7 +2,7 @@
 //  VenueRemoteContract.swift
 //  RefWatchiOS
 //
-//  Network layer for syncing venues with Supabase.
+//  Network layer for syncing venues with the RefWatch API.
 //  Handles fetching, upserting, and deleting venue records.
 //
 
@@ -14,14 +14,14 @@ protocol VenueRemoteServing {
   /// Fetch venues for a given owner, optionally filtering by updated_at
   func fetchVenues(ownerId: UUID, updatedAfter: Date?) async throws -> [VenueRemoteContract.RemoteVenue]
 
-  /// Sync a venue to Supabase (upsert)
+  /// Sync a venue with the API (upsert)
   func syncVenue(_ request: VenueRemoteContract.VenueRequest) async throws -> VenueRemoteContract.SyncResult
 
-  /// Delete a venue from Supabase
+  /// Delete a venue from the API
   func deleteVenue(venueId: UUID) async throws
 }
 
-/// Supabase API client for venue library operations
+/// Backend API client for venue library operations
 struct VenueRemoteContract {
   /// Remote venue data structure
   struct RemoteVenue: Equatable, Sendable {

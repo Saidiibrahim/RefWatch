@@ -11,8 +11,6 @@ final class BackendMatchHistoryRepository: WatchMatchHistoryStoring, MatchHistor
     case wrongOwner
     case deletedMatch
     case invalidLocalSnapshot
-    case newerRemoteVersion
-    case inconsistentUpload
     case recoveryRequired
 
     var errorDescription: String? {
@@ -20,8 +18,6 @@ final class BackendMatchHistoryRepository: WatchMatchHistoryStoring, MatchHistor
       case .wrongOwner: "This match belongs to a different RefWatch account."
       case .deletedMatch: "This match has already been deleted."
       case .invalidLocalSnapshot: "The saved match could not be prepared for sync."
-      case .newerRemoteVersion: "A newer version of this match is already online. Your local copy has been kept."
-      case .inconsistentUpload: "The server receipt differs from the saved upload. Your local copy has been kept."
       case .recoveryRequired: "This match is saved for recovery. Open History to export the saved copy."
       }
     }
@@ -37,7 +33,7 @@ final class BackendMatchHistoryRepository: WatchMatchHistoryStoring, MatchHistor
   private let initialBackoff: TimeInterval
   private let maxBackoff: TimeInterval
   private let diagnosticsNotifications: NotificationCenter
-  private let log = AppLog.supabase
+  private let log = AppLog.backend
   private static let versionFormatter: ISO8601DateFormatter = {
     let formatter = ISO8601DateFormatter()
     formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -154,7 +150,7 @@ final class BackendMatchHistoryRepository: WatchMatchHistoryStoring, MatchHistor
     do {
       try restoreQueue(owner: owner)
     } catch {
-      log.error("Match sync could not read the local queue: \(error.localizedDescription, privacy: .public)")
+      log.error("Match sync could not read the local queue")
       return false
     }
     for id in pendingPushes.union(pendingDeletions) {
@@ -250,7 +246,7 @@ extension BackendMatchHistoryRepository {
         try restoreQueue(owner: owner)
         scheduleProcessing()
       } catch {
-        log.error("Match sync could not restore the local queue: \(error.localizedDescription, privacy: .public)")
+        log.error("Match sync could not restore the local queue")
       }
       startPulling()
     }
@@ -276,7 +272,7 @@ extension BackendMatchHistoryRepository {
       try await pullRemoteUpdates(for: owner, generation: generation)
     } catch {
       guard isCurrent(owner, generation) else { return }
-      log.error("Match history pull failed: \(error.localizedDescription, privacy: .public)")
+      log.error("Match history pull failed")
     }
   }
 }
@@ -384,7 +380,7 @@ extension BackendMatchHistoryRepository {
     backlog.removePendingPushMetadata(for: id)
   }
 
-  private func queueRetry(_ id: UUID, deletion: Bool, error: Error) {
+  private func queueRetry(_ id: UUID, deletion: Bool) {
     if deletion { pendingDeletions.insert(id) } else { pendingPushes.insert(id) }
     let previous = retryMetadata[id]?.retryCount ?? 0
     let attempt = min(previous + 1, 10)
@@ -392,7 +388,7 @@ extension BackendMatchHistoryRepository {
     let metadata = MatchSyncPushMetadata(retryCount: attempt, nextAttempt: dateProvider().addingTimeInterval(delay))
     retryMetadata[id] = metadata
     backlog.updatePendingPushMetadata(metadata, for: id)
-    log.error("Match sync attempt failed: \(error.localizedDescription, privacy: .public)")
+    log.error("Match sync attempt failed")
   }
 
   private func publishSyncStatus() {
@@ -440,11 +436,11 @@ extension BackendMatchHistoryRepository {
           do {
             try commitLocalState()
             clearRetry(id)
-            reportMatchSyncFailure(SyncError.deletedMatch, operation: "ingest (unsent result retained)", matchId: id)
+            reportMatchSyncFailure(.removedOnline)
             NotificationCenter.default.post(name: .matchHistoryDidChange, object: nil)
             return
           } catch {
-            queueRetry(id, deletion: false, error: error)
+            queueRetry(id, deletion: false)
             return
           }
         }
@@ -457,24 +453,23 @@ extension BackendMatchHistoryRepository {
             // request was in flight. Leave both the draft and receipt intact.
             pendingPushes.remove(id)
             clearRetry(id)
-            let error: SyncError = reason == .newerOnlineResult ? .newerRemoteVersion : .inconsistentUpload
-            reportMatchSyncFailure(error, operation: "ingest", matchId: id)
+            reportMatchSyncFailure(reason)
             NotificationCenter.default.post(name: .matchHistoryDidChange, object: nil)
             return
           } catch {
-            queueRetry(id, deletion: false, error: error)
+            queueRetry(id, deletion: false)
             return
           }
         }
       }
-      queueRetry(id, deletion: false, error: error)
+      queueRetry(id, deletion: false)
       if let error = error as? BackendAPIError, case let .validation(message, _) = error,
          message != "idempotency_in_progress" {
         blockedOperations.insert(id)
-        reportMatchSyncFailure(error, operation: "ingest", matchId: id)
+        reportMatchSyncFailure(.needsAttention)
       } else if error is SyncError || error is DecodingError {
         blockedOperations.insert(id)
-        reportMatchSyncFailure(error, operation: "prepare upload", matchId: id)
+        reportMatchSyncFailure(.needsAttention)
       }
     }
   }
@@ -540,7 +535,7 @@ extension BackendMatchHistoryRepository {
       clearRetry(id)
     } catch {
       guard isCurrent(owner, generation) else { return }
-      queueRetry(id, deletion: true, error: error)
+      queueRetry(id, deletion: true)
     }
   }
 
@@ -552,7 +547,7 @@ extension BackendMatchHistoryRepository {
     guard remoteBundles.allSatisfy({ $0.match.ownerId == ownerUUID }) else { throw SyncError.wrongOwner }
 
     var changed: [UUID] = []
-    var retainedConflicts: [UUID] = []
+    var retainedConflict = false
     do {
       for bundle in remoteBundles {
         let remote = bundle.match
@@ -562,7 +557,7 @@ extension BackendMatchHistoryRepository {
           guard BackendQuery.shouldApplyCollectionRow(
             updatedAt: remote.updatedAt, over: existing?.remoteUpdatedAt) else { continue }
           if let existing {
-            if existing.needsRemoteSync { retainedConflicts.append(remote.id) }
+            if existing.needsRemoteSync { retainedConflict = true }
             let preservePayload = existing.needsRemoteSync || (existing.deletedAt != nil && !existing.payload.isEmpty)
             markTombstone(existing, deletedAt: deletedAt, preservePayload: preservePayload)
             existing.remoteUpdatedAt = remote.updatedAt
@@ -611,8 +606,8 @@ extension BackendMatchHistoryRepository {
         pendingDeletions.remove(id)
         clearRetry(id)
       }
-      for id in retainedConflicts {
-        reportMatchSyncFailure(SyncError.deletedMatch, operation: "pull (unsent result retained)", matchId: id)
+      if retainedConflict {
+        reportMatchSyncFailure(.removedOnline)
       }
       NotificationCenter.default.post(name: .matchHistoryDidChange, object: nil)
     }
@@ -627,12 +622,15 @@ extension BackendMatchHistoryRepository {
 // MARK: - Helpers
 
 extension BackendMatchHistoryRepository {
-  private func reportMatchSyncFailure(_ error: Error, operation: String, matchId: UUID) {
+  private func reportMatchSyncFailure(_ reason: MatchRecoveryReason) {
+    let message = reason == .needsAttention
+      ? "A match couldn’t sync. Try syncing again from History."
+      : "\(reason.title). Open History to review your saved copy."
     diagnosticsNotifications.post(
       name: .syncNonrecoverableError,
       object: nil,
       userInfo: [
-        "error": "Match \(operation) failed: \(error.localizedDescription) [match_id=\(matchId.uuidString)]",
+        "error": message,
         "context": "match_history.sync",
       ])
   }
@@ -696,9 +694,9 @@ extension BackendMatchHistoryRepository {
         periodIndex: event.period,
         clockSeconds: clockSeconds(for: event, match: match),
         matchTimeLabel: event.matchTime,
-        eventType: supabaseEventType(for: event),
+        eventType: remoteEventType(for: event),
         payload: event,
-        teamSide: supabaseTeamSide(for: event.team),
+        teamSide: remoteTeamSide(for: event.team),
         teamId: event.teamId,
         teamMemberId: event.teamMemberId)
     }
@@ -1029,7 +1027,7 @@ extension BackendMatchHistoryRepository {
     return Int(average.rounded())
   }
 
-  private func supabaseTeamSide(for team: TeamSide?) -> String? {
+  private func remoteTeamSide(for team: TeamSide?) -> String? {
     guard let team else { return nil }
     switch team {
     case .home: return "home"
@@ -1046,7 +1044,7 @@ extension BackendMatchHistoryRepository {
     }
   }
 
-  private func supabaseEventType(for event: MatchEventRecord) -> String {
+  private func remoteEventType(for event: MatchEventRecord) -> String {
     switch event.eventType {
     case .goal:
       "goal"
@@ -1077,8 +1075,8 @@ extension BackendMatchHistoryRepository {
     }
   }
 
-  private func domainEventType(from supabaseType: String) -> MatchEventType? {
-    switch supabaseType {
+  private func domainEventType(from remoteType: String) -> MatchEventType? {
+    switch remoteType {
     case "goal":
       .goal(GoalDetails(goalType: .regular, playerNumber: nil, playerName: nil))
     case "penalty_attempt":
@@ -1112,9 +1110,9 @@ extension BackendMatchHistoryRepository {
         playerNumber: nil,
         playerName: nil,
         officialRole: nil,
-        reason: supabaseType == "card_second_yellow" ? "R7 – Second Yellow" : "",
-        reasonCode: supabaseType == "card_second_yellow" ? "R7" : nil,
-        reasonTitle: supabaseType == "card_second_yellow" ? "Second Yellow" : nil))
+        reason: remoteType == "card_second_yellow" ? "R7 – Second Yellow" : "",
+        reasonCode: remoteType == "card_second_yellow" ? "R7" : nil,
+        reasonTitle: remoteType == "card_second_yellow" ? "Second Yellow" : nil))
     case "substitution":
       .substitution(SubstitutionDetails(playerOut: nil, playerIn: nil, playerOutName: nil, playerInName: nil))
     default:

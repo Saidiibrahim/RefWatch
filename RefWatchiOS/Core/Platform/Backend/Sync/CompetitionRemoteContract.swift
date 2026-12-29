@@ -2,7 +2,7 @@
 //  CompetitionRemoteContract.swift
 //  RefWatchiOS
 //
-//  Network layer for syncing competitions with Supabase.
+//  Network layer for syncing competitions with the RefWatch API.
 //  Handles fetching, upserting, and deleting competition records.
 //
 
@@ -16,16 +16,16 @@ protocol CompetitionRemoteServing {
     ownerId: UUID,
     updatedAfter: Date?) async throws -> [CompetitionRemoteContract.RemoteCompetition]
 
-  /// Sync a competition to Supabase (upsert)
+  /// Sync a competition with the API (upsert)
   func syncCompetition(
     _ request: CompetitionRemoteContract.CompetitionRequest) async throws -> CompetitionRemoteContract
     .SyncResult
 
-  /// Delete a competition from Supabase
+  /// Delete a competition from the API
   func deleteCompetition(competitionId: UUID) async throws
 }
 
-/// Supabase API client for competition library operations
+/// Backend API client for competition library operations
 struct CompetitionRemoteContract {
   /// Remote competition data structure
   struct RemoteCompetition: Equatable, Sendable {

@@ -64,18 +64,12 @@ final class AggregateDeltaCoordinator: AggregateDeltaHandling {
       }
     } catch {
       self.log.error(
-        """
-        Failed to process aggregate delta \
-        id=\(envelope.id.uuidString, privacy: .public) \
-        entity=\(envelope.entity.rawValue, privacy: .public) \
-        action=\(envelope.action.rawValue, privacy: .public) \
-        error=\(error.localizedDescription, privacy: .public)
-        """)
+        "Watch library change failed for \(envelope.entity.rawValue, privacy: .public) (\(envelope.action.rawValue, privacy: .public))")
       self.diagnosticsNotifications.post(
         name: .syncNonrecoverableError,
         object: nil,
         userInfo: [
-          "error": error.localizedDescription,
+          "error": "A change from your watch couldn’t be saved. RefWatch will try again.",
           "context": "ios.aggregate.delta.apply",
           "entity": envelope.entity.rawValue,
           "action": envelope.action.rawValue,

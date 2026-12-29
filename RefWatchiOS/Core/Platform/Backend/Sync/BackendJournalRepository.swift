@@ -17,7 +17,7 @@ final class BackendJournalRepository: JournalEntryStoring {
   private let api: JournalRemoteServing
   private let authStateProvider: AuthStateProviding
   private let dateProvider: () -> Date
-  private let log = AppLog.supabase
+  private let log = AppLog.backend
   private static let versionFormatter: ISO8601DateFormatter = {
     let formatter = ISO8601DateFormatter()
     formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -252,7 +252,7 @@ private extension BackendJournalRepository {
       apply(remote)
     } catch {
       if account == accountGeneration && !Task.isCancelled {
-        log.error("Journal pull failed: \(error.localizedDescription, privacy: .public)")
+        log.error("Journal pull failed")
       }
     }
   }

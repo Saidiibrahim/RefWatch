@@ -2,7 +2,7 @@
 //  BackendScheduleRepository.swift
 //  RefWatchiOS
 //
-//  Wraps the SwiftData schedule store with Supabase-aware synchronisation. The
+//  Wraps the SwiftData schedule store with Backend-aware synchronisation. The
 //  repository mirrors the team library implementation: local mutations remain
 //  instant while background tasks push pending changes and merge remote updates
 //  when identity and connectivity permit.
@@ -23,7 +23,7 @@ final class BackendScheduleRepository: ScheduleStoring {
   private let backlog: ScheduleSyncBacklogStoring
   private let dateProvider: () -> Date
   private let diagnosticsNotifications: NotificationCenter
-  private let log = AppLog.supabase
+  private let log = AppLog.backend
   private let pullInterval: TimeInterval
 
   private var ownerUUID: UUID?
@@ -131,7 +131,7 @@ final class BackendScheduleRepository: ScheduleStoring {
       try await pushDirtyMatches()
       try await pullRemoteUpdates(for: ownerUUID)
     } catch {
-      self.log.error("Scheduled match refresh failed: \(error.localizedDescription, privacy: .public)")
+      self.log.error("Scheduled match refresh failed")
       throw error
     }
   }
@@ -154,7 +154,7 @@ extension BackendScheduleRepository {
       publishSyncStatus()
     case let .signedIn(userId, _, _):
       guard let uuid = UUID(uuidString: userId) else {
-        self.log.error("Schedule sync received non-UUID Supabase id: \(userId, privacy: .public)")
+        self.log.error("Schedule sync rejected an invalid account ID")
         return
       }
       self.ownerUUID = uuid
@@ -179,7 +179,7 @@ extension BackendScheduleRepository {
       try await pushDirtyMatches()
       try await pullRemoteUpdates(for: ownerUUID)
     } catch {
-      self.log.error("Initial schedule sync failed: \(error.localizedDescription, privacy: .public)")
+      self.log.error("Initial schedule sync failed")
     }
   }
 
@@ -194,7 +194,7 @@ extension BackendScheduleRepository {
         do {
           try await self.pullRemoteUpdates(for: ownerUUID)
         } catch {
-          self.log.error("Periodic schedule pull failed: \(error.localizedDescription, privacy: .public)")
+          self.log.error("Periodic schedule pull failed")
         }
       }
     }
@@ -269,8 +269,7 @@ extension BackendScheduleRepository {
       self.backlog.removePendingDeletion(id: id)
     } catch {
       self.pendingDeletions.insert(id)
-      self.log.error(
-        "Supabase schedule delete failed id=\(id.uuidString, privacy: .public) error=\(error.localizedDescription, privacy: .public)")
+      self.log.error("Backend schedule delete failed")
       try? await Task.sleep(nanoseconds: 1_000_000_000)
     }
     publishSyncStatus()
@@ -294,8 +293,7 @@ extension BackendScheduleRepository {
       self.metadataPersistor.publishSnapshot()
     } catch {
       self.pendingPushes.insert(id)
-      self.log.error(
-        "Supabase schedule push failed id=\(id.uuidString, privacy: .public) error=\(error.localizedDescription, privacy: .public)")
+      self.log.error("Backend schedule push failed")
       try? await Task.sleep(nanoseconds: 1_000_000_000)
     }
     publishSyncStatus()
@@ -368,8 +366,7 @@ extension BackendScheduleRepository {
           localNeedsRemoteSync: record.needsRemoteSync)
         {
           if record.needsRemoteSync {
-            self.log.notice(
-              "Skipping remote schedule merge for dirty local record id=\(remote.id.uuidString, privacy: .public)")
+            self.log.notice("Skipping remote schedule merge for dirty local record")
           }
           continue
         }

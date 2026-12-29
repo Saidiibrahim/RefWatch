@@ -2,9 +2,9 @@
 //  BackendCompetitionLibraryRepository.swift
 //  RefWatchiOS
 //
-//  Wraps the SwiftData competition store with Supabase sync behavior. Local changes
+//  Wraps the SwiftData competition store with remote sync behavior. Local changes
 //  remain immediately available while the repository coordinates background
-//  pushes and periodic pulls using the Supabase API.
+//  pushes and periodic pulls using the RefWatch API.
 //
 
 import Combine
@@ -19,10 +19,9 @@ final class BackendCompetitionLibraryRepository: CompetitionLibraryStoring {
   private let api: CompetitionRemoteServing
   private let authStateProvider: AuthStateProviding
   private let backlog: CompetitionLibrarySyncBacklogStoring
-  private let log = AppLog.supabase
+  private let log = AppLog.backend
   private let dateProvider: () -> Date
   private let diagnosticsNotifications: NotificationCenter
-  private let isoFormatter: ISO8601DateFormatter
 
   private var authCancellable: AnyCancellable?
   private var ownerUUID: UUID?
@@ -49,11 +48,6 @@ final class BackendCompetitionLibraryRepository: CompetitionLibraryStoring {
     self.backlog = backlog
     self.dateProvider = dateProvider
     self.diagnosticsNotifications = diagnosticsNotifications
-    self.isoFormatter = {
-      let formatter = ISO8601DateFormatter()
-      formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-      return formatter
-    }()
     self.pendingDeletions = backlog.loadPendingDeletionIDs()
     publishSyncStatus()
 
@@ -142,7 +136,7 @@ extension BackendCompetitionLibraryRepository {
 
     case let .signedIn(userId, _, _):
       guard let uuid = UUID(uuidString: userId) else {
-        self.log.error("Competition sync received non-UUID Supabase id: \(userId, privacy: .public)")
+        self.log.error("Competition sync rejected an invalid account ID")
         return
       }
       self.ownerUUID = uuid
@@ -161,11 +155,9 @@ extension BackendCompetitionLibraryRepository {
 
   private func performInitialSync() async {
     guard let ownerUUID else { return }
-    let ownerString = ownerUUID.uuidString
-    let startingCursor = describe(remoteCursor)
 
     self.log.notice(
-      "Competition initial sync started owner=\(ownerString, privacy: .public) cursor=\(startingCursor, privacy: .public) pendingPush=\(self.pendingPushes.count) pendingDelete=\(self.pendingDeletions.count)")
+      "Competition initial sync started pendingPush=\(self.pendingPushes.count) pendingDelete=\(self.pendingDeletions.count)")
 
     do {
       if !self.pendingDeletions.isEmpty {
@@ -177,15 +169,13 @@ extension BackendCompetitionLibraryRepository {
       try await pushDirtyCompetitions()
       self.log.debug("Competition initial sync queued pending pushes=\(self.pendingPushes.count)")
 
-      self.log.debug(
-        "Competition initial sync pulling remote updates cursor=\(self.describe(self.remoteCursor), privacy: .public)")
+      self.log.debug("Competition initial sync pulling remote updates")
       try await pullRemoteUpdates(for: ownerUUID)
 
       self.log.notice(
-        "Competition initial sync finished owner=\(ownerString, privacy: .public) cursor=\(self.describe(self.remoteCursor), privacy: .public) pendingPush=\(self.pendingPushes.count) pendingDelete=\(self.pendingDeletions.count)")
+        "Competition initial sync finished pendingPush=\(self.pendingPushes.count) pendingDelete=\(self.pendingDeletions.count)")
     } catch {
-      self.log.error(
-        "Initial competition sync failed owner=\(ownerString, privacy: .public) cursor=\(startingCursor, privacy: .public) error=\(error.localizedDescription, privacy: .public)")
+      self.log.error("Initial competition sync failed")
     }
   }
 }
@@ -256,9 +246,7 @@ extension BackendCompetitionLibraryRepository {
       self.backlog.removePendingDeletion(id: id)
     } catch {
       self.pendingDeletions.insert(id)
-      self.log
-        .error(
-          "Supabase competition delete failed id=\(id.uuidString, privacy: .public) error=\(error.localizedDescription, privacy: .public)")
+      self.log.error("Backend competition delete failed")
       try? await Task.sleep(nanoseconds: 1_000_000_000) // 1 second backoff
     }
     publishSyncStatus()
@@ -305,30 +293,23 @@ extension BackendCompetitionLibraryRepository {
       record.lastModifiedAt = self.dateProvider()
       record.ownerSupabaseId = ownerUUID.uuidString
       try self.store.context.save()
-      self.log.debug(
-        "Competition push succeeded id=\(id.uuidString, privacy: .public) updatedAt=\(self.describe(result.updatedAt), privacy: .public)")
+      self.log.debug("Competition push succeeded")
     } catch {
       self.pendingPushes.insert(id)
-      self.log
-        .error(
-          "Supabase competition push failed id=\(id.uuidString, privacy: .public) error=\(error.localizedDescription, privacy: .public)")
+      self.log.error("Backend competition push failed")
     }
     publishSyncStatus()
   }
 
   private func pullRemoteUpdates(for ownerUUID: UUID) async throws {
-    let ownerString = ownerUUID.uuidString
-    let cursorBefore = describe(remoteCursor)
 
-    self.log.debug(
-      "Competition pull requesting owner=\(ownerString, privacy: .public) cursor=\(cursorBefore, privacy: .public)")
+    self.log.debug("Competition pull requesting")
 
     do {
       let remoteCompetitions = try await api.fetchCompetitions(
         ownerId: ownerUUID,
         updatedAfter: BackendQuery.collectionPullCursor(from: self.remoteCursor))
-      self.log.info(
-        "Competition pull received count=\(remoteCompetitions.count) owner=\(ownerString, privacy: .public) cursor=\(cursorBefore, privacy: .public)")
+      self.log.info("Competition pull received count=\(remoteCompetitions.count)")
 
       guard !remoteCompetitions.isEmpty else {
         publishSyncStatus()
@@ -406,10 +387,9 @@ extension BackendCompetitionLibraryRepository {
       }
 
       self.log.info(
-        "Competition pull applied updated=\(updatedCount) inserted=\(insertedCount) skippedPendingDeletion=\(skippedPendingDeletion) skippedDirty=\(skippedDirtyConflict) newCursor=\(self.describe(self.remoteCursor), privacy: .public)")
+        "Competition pull applied updated=\(updatedCount) inserted=\(insertedCount) skippedPendingDeletion=\(skippedPendingDeletion) skippedDirty=\(skippedDirtyConflict)")
     } catch {
-      self.log.error(
-        "Competition pull failed owner=\(ownerString, privacy: .public) cursor=\(cursorBefore, privacy: .public) error=\(error.localizedDescription, privacy: .public)")
+      self.log.error("Competition pull failed")
       throw error
     }
 
@@ -462,14 +442,6 @@ extension BackendCompetitionLibraryRepository {
     return ownerUUID
   }
 
-  private func describe(_ date: Date?) -> String {
-    guard let date else { return "nil" }
-    return self.isoFormatter.string(from: date)
-  }
-
-  private func describe(_ date: Date) -> String {
-    self.isoFormatter.string(from: date)
-  }
 }
 
 extension BackendCompetitionLibraryRepository: AggregateCompetitionApplying {

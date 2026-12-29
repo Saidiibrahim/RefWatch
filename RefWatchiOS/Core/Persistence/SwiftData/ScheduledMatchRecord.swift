@@ -33,7 +33,7 @@ final class ScheduledMatchRecord {
     var notes: String?
     var statusRaw: String
 
-    /// Supabase metadata
+    /// Remote sync metadata
     var ownerSupabaseId: String?
     var lastModifiedAt: Date
     var remoteUpdatedAt: Date?
@@ -154,7 +154,7 @@ extension ScheduledMatchRecord {
         do {
             return try matchSheetDecoder.decode(ScheduledMatchSheet.self, from: data)
         } catch {
-            log.error("Failed to decode scheduled match sheet data: \(error.localizedDescription, privacy: .public)")
+            log.error("Failed to decode scheduled match sheet data")
             return nil
         }
     }

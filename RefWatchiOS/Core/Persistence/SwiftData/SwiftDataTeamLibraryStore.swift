@@ -16,7 +16,7 @@ final class SwiftDataTeamLibraryStore: TeamLibraryStoring, TeamLibraryMetadataPe
   private let container: ModelContainer
   let context: ModelContext
   private let auth: AuthenticationProviding
-  private let log = AppLog.supabase
+  private let log = AppLog.library
   private let changesSubject: CurrentValueSubject<[TeamRecord], Never>
 
   init(container: ModelContainer, auth: AuthenticationProviding) {
@@ -28,7 +28,7 @@ final class SwiftDataTeamLibraryStore: TeamLibraryStoring, TeamLibraryMetadataPe
       initial = try self.context.fetch(FetchDescriptor<TeamRecord>(sortBy: [SortDescriptor(\.name, order: .forward)]))
     } catch {
       self.log.error(
-        "Failed to load initial teams for publisher bootstrap: \(error.localizedDescription, privacy: .public)")
+        "Failed to load initial teams for publisher bootstrap")
       initial = []
     }
     self.changesSubject = CurrentValueSubject(initial)
@@ -176,7 +176,7 @@ final class SwiftDataTeamLibraryStore: TeamLibraryStoring, TeamLibraryMetadataPe
       let all = try loadAllTeams()
       self.changesSubject.send(all)
     } catch {
-      self.log.error("Failed to publish team changes: \(error.localizedDescription, privacy: .public)")
+      self.log.error("Failed to publish team changes")
     }
   }
 

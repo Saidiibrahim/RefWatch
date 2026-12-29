@@ -2,7 +2,7 @@
 //  TeamRemoteContract.swift
 //  RefWatchiOS
 //
-//  Network layer for syncing the Team Library with Supabase tables. Handles
+//  Network layer for syncing the Team Library with the RefWatch API. Handles
 //  fetching, upserting, and deleting teams alongside their related members,
 //  officials, and tags.
 //

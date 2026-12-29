@@ -32,18 +32,18 @@ final class SystemMusicMediaCommandHandler: WorkoutMediaCommandHandling {
         default:
           do { try await player.play() } catch {
             AppLog.connectivity.error(
-              "Failed to play via SystemMusicPlayer: \(error.localizedDescription, privacy: .public)")
+              "Failed to play via SystemMusicPlayer")
           }
         }
 
       case .skipForward:
         do { try await player.skipToNextEntry() } catch {
-          AppLog.connectivity.error("Failed to skip forward: \(error.localizedDescription, privacy: .public)")
+          AppLog.connectivity.error("Failed to skip forward")
         }
 
       case .skipBackward:
         do { try await player.skipToPreviousEntry() } catch {
-          AppLog.connectivity.error("Failed to skip backward: \(error.localizedDescription, privacy: .public)")
+          AppLog.connectivity.error("Failed to skip backward")
         }
       }
     }

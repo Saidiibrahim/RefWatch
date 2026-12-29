@@ -2,9 +2,9 @@
 //  BackendTeamLibraryRepository.swift
 //  RefWatchiOS
 //
-//  Wraps the SwiftData team store with Supabase sync behaviour. Local changes
+//  Wraps the SwiftData team store with remote sync behaviour. Local changes
 //  remain immediately available while the repository coordinates background
-//  pushes and periodic pulls using the Supabase API.
+//  pushes and periodic pulls using the RefWatch API.
 //
 
 import Combine
@@ -20,7 +20,7 @@ final class BackendTeamLibraryRepository: TeamLibraryStoring, TeamLibraryReferen
   private let authStateProvider: AuthStateProviding
   private let backlog: TeamLibrarySyncBacklogStoring
   private let metadataPersistor: TeamLibraryMetadataPersisting
-  private let log = AppLog.supabase
+  private let log = AppLog.backend
   private let dateProvider: () -> Date
   private let diagnosticsNotifications: NotificationCenter
 
@@ -159,7 +159,7 @@ final class BackendTeamLibraryRepository: TeamLibraryStoring, TeamLibraryReferen
       try await pushDirtyTeams()
       try await pullRemoteUpdates(for: ownerUUID)
     } catch {
-      self.log.error("Team library refresh failed: \(error.localizedDescription, privacy: .public)")
+      self.log.error("Team library refresh failed")
       throw error
     }
   }
@@ -195,7 +195,7 @@ extension BackendTeamLibraryRepository {
       publishSyncStatus()
     case let .signedIn(userId, _, _):
       guard let uuid = UUID(uuidString: userId) else {
-        self.log.error("Supabase auth linked with non-UUID id: \(userId, privacy: .public)")
+        self.log.error("Team sync rejected an invalid account ID")
         return
       }
       self.ownerUUID = uuid
@@ -219,7 +219,7 @@ extension BackendTeamLibraryRepository {
       try await pushDirtyTeams()
       try await pullRemoteUpdates(for: ownerUUID)
     } catch {
-      self.log.error("Initial team sync failed: \(error.localizedDescription, privacy: .public)")
+      self.log.error("Initial team sync failed")
     }
   }
 
@@ -311,9 +311,8 @@ extension BackendTeamLibraryRepository {
       self.backlog.removePendingDeletion(id: teamId)
     } catch {
       self.pendingDeletions.insert(teamId)
-      self.log.error(
-        "Supabase team delete failed id=\(teamId.uuidString, privacy: .public) error=\(error.localizedDescription, privacy: .public)")
-      reportTeamSyncFailure(error, phase: .delete, teamId: teamId)
+      self.log.error("Backend team delete failed")
+      reportTeamSyncFailure(error, phase: .delete)
       try? await Task.sleep(nanoseconds: 1_000_000_000)
     }
     publishSyncStatus()
@@ -336,9 +335,8 @@ extension BackendTeamLibraryRepository {
       self.store.publishChanges()
     } catch {
       self.pendingPushes.insert(teamId)
-      self.log.error(
-        "Supabase team push failed id=\(teamId.uuidString, privacy: .public) error=\(error.localizedDescription, privacy: .public)")
-      reportTeamSyncFailure(error, phase: .push, teamId: teamId)
+      self.log.error("Backend team push failed")
+      reportTeamSyncFailure(error, phase: .push)
       try? await Task.sleep(nanoseconds: 1_000_000_000)
     }
     publishSyncStatus()
@@ -626,26 +624,20 @@ extension BackendTeamLibraryRepository {
 
   fileprivate enum TeamSyncPhase { case push, delete }
 
-  private func reportTeamSyncFailure(_ error: Error, phase: TeamSyncPhase, teamId: UUID) {
-    let description = String(describing: error)
+  private func reportTeamSyncFailure(_ error: Error, phase: TeamSyncPhase) {
     let phaseLabel = phase == .push ? "sync" : "delete"
-    let message = "Supabase team \(phaseLabel) failed: \(description)"
-    let contextSuffix = self.containsHTTPStatus(error, code: 404) ? ".404" : ""
-    let context = "team_library.\(phaseLabel)\(contextSuffix)"
-
+    let message = phase == .push
+      ? "This team couldn’t sync. Your changes are still on this device."
+      : "The team couldn’t be removed online. RefWatch will try again."
+    let status: String
+    if case BackendAPIError.server(status: 404, message: _) = error {
+      status = ".404"
+    } else {
+      status = ""
+    }
     diagnosticsNotifications.post(
       name: .syncNonrecoverableError,
       object: nil,
-      userInfo: [
-        "error": "\(message) [team_id=\(teamId.uuidString)]",
-        "context": context,
-      ])
-  }
-
-  private func containsHTTPStatus(_ error: Error, code: Int) -> Bool {
-    let nsError = error as NSError
-    if nsError.code == code { return true }
-    let description = String(describing: error)
-    return description.contains("\(code)")
+      userInfo: ["error": message, "context": "team_library.\(phaseLabel)\(status)"])
   }
 }

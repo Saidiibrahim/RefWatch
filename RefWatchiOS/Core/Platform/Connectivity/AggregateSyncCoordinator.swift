@@ -24,7 +24,7 @@ final class AggregateSyncCoordinator {
   private var cancellables = Set<AnyCancellable>()
   private var historyObserver: NSObjectProtocol?
   private var snapshotRefreshTask: Task<Void, Never>?
-  private var lastSupabaseRefresh: Date?
+  private var lastRemoteRefresh: Date?
   private var lastSnapshotAt: Date?
   private var lastSnapshotChunkCount: Int = 0
   private var lastAcknowledgedChangeIds: [UUID] = []
@@ -119,12 +119,12 @@ final class AggregateSyncCoordinator {
       try await self.competitionStore.refreshFromRemote()
       try await self.venueStore.refreshFromRemote()
       try await self.scheduleStore.refreshFromRemote()
-      self.lastSupabaseRefresh = Date()
+      self.lastRemoteRefresh = Date()
       triggerSnapshotRefresh()
       sendManualStatusUpdate()
     } catch {
       self.diagnosticsNotifications.post(name: .syncNonrecoverableError, object: nil, userInfo: [
-        "error": error.localizedDescription,
+        "error": "Your library couldn’t refresh. Try again when you’re online.",
         "context": "ios.aggregate.manualSync",
       ])
     }
@@ -187,7 +187,7 @@ extension AggregateSyncCoordinator {
     self.lastAcknowledgedChangeIds = ackIds
     let settings = AggregateSnapshotPayload.Settings(
       connectivityStatus: self.client.reachabilityStatus(),
-      lastSuccessfulSupabaseSync: self.lastSupabaseRefresh,
+      lastSuccessfulSupabaseSync: self.lastRemoteRefresh,
       requiresBackfill: ackIds.isEmpty == false || self.lastSnapshotChunkCount > 1)
 
     // Build bounded history summaries (last 90 days or up to 100 items)

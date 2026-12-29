@@ -3,7 +3,7 @@
 //  RefWatchiOS
 //
 //  Internal helper so repositories can trigger publisher updates when they
-//  mutate SwiftData records directly during Supabase merges.
+//  mutate SwiftData records directly when merging server updates.
 //
 
 import Foundation

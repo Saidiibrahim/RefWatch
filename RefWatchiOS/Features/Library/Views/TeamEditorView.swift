@@ -113,7 +113,7 @@ struct TeamEditorView: View {
           do {
             try self.teamStore.updatePlayer(player)
           } catch {
-            AppLog.library.error("Failed to update player: \(error.localizedDescription, privacy: .public)")
+            AppLog.library.error("Failed to update player")
             self.errorMessage = self.errorDisplayMessage(for: error, fallback: "Sign in to edit players.")
           }
           self.editingPlayer = nil
@@ -148,7 +148,7 @@ struct TeamEditorView: View {
           do {
             try self.teamStore.updateOfficial(official)
           } catch {
-            AppLog.library.error("Failed to update official: \(error.localizedDescription, privacy: .public)")
+            AppLog.library.error("Failed to update official")
             self.errorMessage = self.errorDisplayMessage(for: error, fallback: "Sign in to edit officials.")
           }
           self.editingOfficial = nil
@@ -164,7 +164,7 @@ struct TeamEditorView: View {
     do {
       try self.teamStore.updateTeam(self.team)
     } catch {
-      AppLog.library.error("Failed to save team: \(error.localizedDescription, privacy: .public)")
+      AppLog.library.error("Failed to save team")
       self.errorMessage = self.errorDisplayMessage(for: error, fallback: "Sign in to update this team.")
     }
   }
@@ -178,7 +178,7 @@ struct TeamEditorView: View {
         number: num)
       self.newPlayerName = ""; self.newPlayerNumber = ""; self.showingAddPlayer = false
     } catch {
-      AppLog.library.error("Failed to add player: \(error.localizedDescription, privacy: .public)")
+      AppLog.library.error("Failed to add player")
       self.errorMessage = self.errorDisplayMessage(for: error, fallback: "Sign in to add players.")
     }
   }
@@ -187,7 +187,7 @@ struct TeamEditorView: View {
     do {
       try self.teamStore.deletePlayer(p)
     } catch {
-      AppLog.library.error("Failed to delete player: \(error.localizedDescription, privacy: .public)")
+      AppLog.library.error("Failed to delete player")
       self.errorMessage = self.errorDisplayMessage(for: error, fallback: "Sign in to delete players.")
     }
   }
@@ -200,7 +200,7 @@ struct TeamEditorView: View {
         roleRaw: self.newOfficialRole.rawValue)
       self.newOfficialName = ""; self.showingAddOfficial = false
     } catch {
-      AppLog.library.error("Failed to add official: \(error.localizedDescription, privacy: .public)")
+      AppLog.library.error("Failed to add official")
       self.errorMessage = self.errorDisplayMessage(for: error, fallback: "Sign in to add officials.")
     }
   }
@@ -209,7 +209,7 @@ struct TeamEditorView: View {
     do {
       try self.teamStore.deleteOfficial(o)
     } catch {
-      AppLog.library.error("Failed to delete official: \(error.localizedDescription, privacy: .public)")
+      AppLog.library.error("Failed to delete official")
       self.errorMessage = self.errorDisplayMessage(for: error, fallback: "Sign in to delete officials.")
     }
   }

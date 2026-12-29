@@ -47,7 +47,7 @@ final class WatchAggregateSyncCoordinator {
       }
       try ingestSnapshotPayload(payload, rawData: data, ownerID: ownerID)
     } catch {
-      self.log.error("Failed to decode aggregate snapshot: \(error.localizedDescription, privacy: .public)")
+      self.log.error("Failed to decode aggregate snapshot")
     }
   }
 
@@ -59,7 +59,7 @@ final class WatchAggregateSyncCoordinator {
       try self.deltaStore.enqueue(envelope)
       updateQueuedDeltaCount()
     } catch {
-      self.log.error("Failed to enqueue delta envelope: \(error.localizedDescription, privacy: .public)")
+      self.log.error("Failed to enqueue delta envelope")
     }
   }
 
@@ -74,7 +74,7 @@ final class WatchAggregateSyncCoordinator {
         else {
           self.log
             .error(
-              "Dropping delta with unknown metadata entity=\(record.entityRaw, privacy: .public) action=\(record.actionRaw, privacy: .public)")
+              "Dropping a change with invalid metadata")
           return nil
         }
         return AggregateDeltaEnvelope(
@@ -91,7 +91,7 @@ final class WatchAggregateSyncCoordinator {
           ownerID: record.ownerID)
       }
     } catch {
-      self.log.error("Failed to load pending delta envelopes: \(error.localizedDescription, privacy: .public)")
+      self.log.error("Failed to load pending delta envelopes")
       return []
     }
   }
@@ -104,7 +104,7 @@ final class WatchAggregateSyncCoordinator {
     do {
       try self.deltaStore.markAttempted(ids: ids)
     } catch {
-      self.log.error("Failed to mark delta attempt: \(error.localizedDescription, privacy: .public)")
+      self.log.error("Failed to mark delta attempt")
     }
   }
 
@@ -126,7 +126,7 @@ final class WatchAggregateSyncCoordinator {
       notifyStatusChange()
       self.libraryDidChange?()
     } catch {
-      self.log.error("Failed to wipe aggregate state: \(error.localizedDescription, privacy: .public)")
+      self.log.error("Failed to wipe aggregate state")
     }
   }
 }
@@ -264,13 +264,13 @@ extension WatchAggregateSyncCoordinator {
     if payload.generatedAt < lastGenerated {
       self.log
         .notice(
-          "Dropping stale snapshot payload generatedAt=\(payload.generatedAt as NSDate, privacy: .public) lastGenerated=\(lastGenerated as NSDate, privacy: .public)")
+          "Dropping a stale snapshot")
       return false
     }
     if payload.generatedAt == lastGenerated, status.pendingSnapshotChunks == 0 {
       self.log
         .notice(
-          "Dropping duplicate snapshot payload for generatedAt=\(payload.generatedAt as NSDate, privacy: .public)")
+          "Dropping a duplicate snapshot")
       return false
     }
     return true
@@ -283,7 +283,7 @@ extension WatchAggregateSyncCoordinator {
         status.queuedDeltas = pending
       }
     } catch {
-      self.log.error("Failed to refresh delta queue count: \(error.localizedDescription, privacy: .public)")
+      self.log.error("Failed to refresh delta queue count")
     }
   }
 

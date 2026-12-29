@@ -2,9 +2,9 @@
 //  BackendVenueLibraryRepository.swift
 //  RefWatchiOS
 //
-//  Wraps the SwiftData venue store with Supabase sync behavior. Local changes
+//  Wraps the SwiftData venue store with remote sync behavior. Local changes
 //  remain immediately available while the repository coordinates background
-//  pushes and periodic pulls using the Supabase API.
+//  pushes and periodic pulls using the RefWatch API.
 //
 
 import Combine
@@ -19,10 +19,9 @@ final class BackendVenueLibraryRepository: VenueLibraryStoring {
   private let api: VenueRemoteServing
   private let authStateProvider: AuthStateProviding
   private let backlog: VenueLibrarySyncBacklogStoring
-  private let log = AppLog.supabase
+  private let log = AppLog.backend
   private let dateProvider: () -> Date
   private let diagnosticsNotifications: NotificationCenter
-  private let isoFormatter: ISO8601DateFormatter
 
   private var authCancellable: AnyCancellable?
   private var ownerUUID: UUID?
@@ -49,11 +48,6 @@ final class BackendVenueLibraryRepository: VenueLibraryStoring {
     self.backlog = backlog
     self.dateProvider = dateProvider
     self.diagnosticsNotifications = diagnosticsNotifications
-    self.isoFormatter = {
-      let formatter = ISO8601DateFormatter()
-      formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-      return formatter
-    }()
     self.pendingDeletions = backlog.loadPendingDeletionIDs()
     publishSyncStatus()
 
@@ -142,7 +136,7 @@ extension BackendVenueLibraryRepository {
 
     case let .signedIn(userId, _, _):
       guard let uuid = UUID(uuidString: userId) else {
-        self.log.error("Venue sync received non-UUID Supabase id: \(userId, privacy: .public)")
+        self.log.error("Venue sync rejected an invalid account ID")
         return
       }
       self.ownerUUID = uuid
@@ -161,11 +155,9 @@ extension BackendVenueLibraryRepository {
 
   private func performInitialSync() async {
     guard let ownerUUID else { return }
-    let ownerString = ownerUUID.uuidString
-    let startingCursor = describe(remoteCursor)
 
     self.log.notice(
-      "Venue initial sync started owner=\(ownerString, privacy: .public) cursor=\(startingCursor, privacy: .public) pendingPush=\(self.pendingPushes.count) pendingDelete=\(self.pendingDeletions.count)")
+      "Venue initial sync started pendingPush=\(self.pendingPushes.count) pendingDelete=\(self.pendingDeletions.count)")
 
     do {
       if !self.pendingDeletions.isEmpty {
@@ -176,16 +168,12 @@ extension BackendVenueLibraryRepository {
       self.log.debug("Venue initial sync scanning for dirty venues")
       try await pushDirtyVenues()
       self.log.debug("Venue initial sync queued pending pushes=\(self.pendingPushes.count)")
-
-      self.log
-        .debug("Venue initial sync pulling remote updates cursor=\(self.describe(self.remoteCursor), privacy: .public)")
       try await pullRemoteUpdates(for: ownerUUID)
 
       self.log.notice(
-        "Venue initial sync finished owner=\(ownerString, privacy: .public) cursor=\(self.describe(self.remoteCursor), privacy: .public) pendingPush=\(self.pendingPushes.count) pendingDelete=\(self.pendingDeletions.count)")
+        "Venue initial sync finished pendingPush=\(self.pendingPushes.count) pendingDelete=\(self.pendingDeletions.count)")
     } catch {
-      self.log.error(
-        "Initial venue sync failed owner=\(ownerString, privacy: .public) cursor=\(startingCursor, privacy: .public) error=\(error.localizedDescription, privacy: .public)")
+      self.log.error("Initial venue sync failed")
     }
   }
 }
@@ -256,9 +244,7 @@ extension BackendVenueLibraryRepository {
       self.backlog.removePendingDeletion(id: id)
     } catch {
       self.pendingDeletions.insert(id)
-      self.log
-        .error(
-          "Supabase venue delete failed id=\(id.uuidString, privacy: .public) error=\(error.localizedDescription, privacy: .public)")
+      self.log.error("Backend venue delete failed")
       try? await Task.sleep(nanoseconds: 1_000_000_000) // 1 second backoff
     }
     publishSyncStatus()
@@ -308,30 +294,23 @@ extension BackendVenueLibraryRepository {
       record.lastModifiedAt = self.dateProvider()
       record.ownerSupabaseId = ownerUUID.uuidString
       try self.store.context.save()
-      self.log.debug(
-        "Venue push succeeded id=\(id.uuidString, privacy: .public) updatedAt=\(self.describe(result.updatedAt), privacy: .public)")
+      self.log.debug("Venue push succeeded")
     } catch {
       self.pendingPushes.insert(id)
-      self.log
-        .error(
-          "Supabase venue push failed id=\(id.uuidString, privacy: .public) error=\(error.localizedDescription, privacy: .public)")
+      self.log.error("Backend venue push failed")
     }
     publishSyncStatus()
   }
 
   private func pullRemoteUpdates(for ownerUUID: UUID) async throws {
-    let ownerString = ownerUUID.uuidString
-    let cursorBefore = describe(remoteCursor)
 
-    self.log.debug(
-      "Venue pull requesting owner=\(ownerString, privacy: .public) cursor=\(cursorBefore, privacy: .public)")
+    self.log.debug("Venue pull requesting")
 
     do {
       let remoteVenues = try await api.fetchVenues(
         ownerId: ownerUUID,
         updatedAfter: BackendQuery.collectionPullCursor(from: self.remoteCursor))
-      self.log.info(
-        "Venue pull received count=\(remoteVenues.count) owner=\(ownerString, privacy: .public) cursor=\(cursorBefore, privacy: .public)")
+      self.log.info("Venue pull received count=\(remoteVenues.count)")
 
       guard !remoteVenues.isEmpty else {
         publishSyncStatus()
@@ -415,10 +394,9 @@ extension BackendVenueLibraryRepository {
       }
 
       self.log.info(
-        "Venue pull applied updated=\(updatedCount) inserted=\(insertedCount) skippedPendingDeletion=\(skippedPendingDeletion) skippedDirty=\(skippedDirtyConflict) newCursor=\(self.describe(self.remoteCursor), privacy: .public)")
+        "Venue pull applied updated=\(updatedCount) inserted=\(insertedCount) skippedPendingDeletion=\(skippedPendingDeletion) skippedDirty=\(skippedDirtyConflict)")
     } catch {
-      self.log.error(
-        "Venue pull failed owner=\(ownerString, privacy: .public) cursor=\(cursorBefore, privacy: .public) error=\(error.localizedDescription, privacy: .public)")
+      self.log.error("Venue pull failed")
       throw error
     }
 
@@ -471,14 +449,6 @@ extension BackendVenueLibraryRepository {
     return ownerUUID
   }
 
-  private func describe(_ date: Date?) -> String {
-    guard let date else { return "nil" }
-    return self.isoFormatter.string(from: date)
-  }
-
-  private func describe(_ date: Date) -> String {
-    self.isoFormatter.string(from: date)
-  }
 }
 
 extension BackendVenueLibraryRepository: AggregateVenueApplying {

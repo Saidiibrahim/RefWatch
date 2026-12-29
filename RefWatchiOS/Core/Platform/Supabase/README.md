@@ -1,16 +1,9 @@
-# Supabase Platform Integration (iOS)
+# Historical Supabase migrations
 
-This folder isolates the iOS-specific adapters that talk to Supabase so the rest of the app can stay platform-agnostic.
+This directory preserves the original SQL history for audit. The iPhone app has no Supabase client, credentials or function deployments.
 
-## Contents
-- `SupabaseEnvironment.swift`: resolves the Supabase URL and anon key from `Info.plist` placeholders or environment variables. Throws descriptive errors when configuration is missing or unresolved.
-- `SupabaseClientProvider.swift`: lazily constructs and caches the shared `SupabaseClient`, keeps configuration lookup in one place, and aligns the Functions client with the active Supabase GoTrue session.
-- `SupabaseHelloWorldService.swift`: lightweight smoke-test service that invokes the `hello-world` Edge Function and decodes the response message.
+The active [sync repositories and payloads](../Backend/Sync/) use the [RefWatch HTTP client](../Backend/BackendAPIClient.swift). The [current migrations](../../../../api/src/db/migrations/) run on PostgreSQL. The [release procedure](../../../../docs/references/refwatch-release.md) covers WorkOS, admission and recovery.
 
-## Testing
-- `RefWatchiOSTests/SupabaseHelloWorldServiceTests.swift` exercises the service with protocol-based mocks, covering the happy path and error propagation.
+Some SwiftData and Watch transfer fields retain the name `ownerSupabaseId` for storage and wire compatibility. Its current value is an internal RefWatch account UUID. The app never uses a matching email to recover a historical store. Preserve the field until a separately tested model and transfer migration replaces it.
 
-## Next Steps
-1. Decide where the app stores `SUPABASE_URL` and `SUPABASE_ANON_KEY` (e.g. xcconfig → Info.plist placeholders) and document the workflow in the contributor guide. **(done)**
-2. Replace the hello world service with the real entitlements/ingest calls while keeping the smoke test (or similar) around for diagnostics.
-3. Consider wiring a debug screen or Diagnostics command that surfaces the hello-world round-trip for quick connectivity checks. **(Settings → Supabase Connectivity)**
+Use Git revision `9241a79` to inspect the former functions and file names.

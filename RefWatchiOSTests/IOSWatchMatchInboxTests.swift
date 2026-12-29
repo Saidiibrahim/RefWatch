@@ -1,11 +1,130 @@
 import Combine
 import Foundation
 import RefWatchCore
+import WatchConnectivity
 import XCTest
 @testable import RefWatchiOS
 
 @MainActor
 final class IOSWatchMatchInboxTests: XCTestCase {
+  func testWatchRefresh_whenNoWatchAppIsAvailable_drainsInboxWithoutAnError() async throws {
+    let directory = self.temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let auth = WatchTransferAuth()
+    let ownerID = UUID()
+    auth.ownerID = ownerID
+    let snapshot = CompletedMatch(match: Match(), events: [], ownerId: ownerID.uuidString)
+    let key = try XCTUnwrap(WatchMatchDelivery.Key(snapshot: snapshot))
+    let inbox = IOSWatchMatchInbox(directory: directory)
+    try inbox.stage(WatchMatchDelivery.encode(snapshot), key: key)
+    let history = WatchTransferHistory()
+    let context = WatchTransferContext()
+    let diagnostics = NotificationCenter()
+    var errors: [Notification] = []
+    let observer = diagnostics.publisher(for: .syncNonrecoverableError).sink { errors.append($0) }
+    defer { observer.cancel() }
+    let client = IOSConnectivitySyncClient(
+      history: history, auth: auth, watchMatchInbox: inbox,
+      diagnosticsNotifications: diagnostics, watchContextOverride: { context.session })
+
+    client.handleAuthState(auth.state)
+    client.refreshWatchSession(forceOwnerPublication: true)
+    await self.drainDiagnostics()
+
+    XCTAssertEqual(history.saved.map(\.id), [snapshot.id])
+    XCTAssertTrue(inbox.isSaved(key))
+    XCTAssertEqual(context.updateAttempts, 0)
+    XCTAssertTrue(errors.isEmpty)
+  }
+
+  func testWatchRefresh_whenWatchInstalls_republishesCurrentOwnerAndStripsPreviousSnapshots() {
+    let auth = WatchTransferAuth()
+    let firstOwner = UUID()
+    let secondOwner = UUID()
+    let snapshot = Data("snapshot".utf8)
+    auth.ownerID = firstOwner
+    let context = WatchTransferContext()
+    context.applicationContext = [
+      WatchMatchDelivery.ownerContextKey: firstOwner.uuidString,
+      WatchMatchDelivery.scopedAggregateSnapshot: snapshot,
+    ]
+    let client = IOSConnectivitySyncClient(
+      history: WatchTransferHistory(), auth: auth, watchContextOverride: { context.session })
+
+    client.handleAuthState(auth.state)
+    XCTAssertEqual(context.updateAttempts, 0)
+    context.canDeliver = true
+    client.refreshWatchSession(forceOwnerPublication: true)
+    XCTAssertEqual(context.updateAttempts, 1)
+    XCTAssertEqual(context.applicationContext[WatchMatchDelivery.ownerContextKey] as? String, firstOwner.uuidString)
+    XCTAssertEqual(context.applicationContext[WatchMatchDelivery.scopedAggregateSnapshot] as? Data, snapshot)
+
+    auth.ownerID = secondOwner
+    client.handleAuthState(auth.state)
+    XCTAssertEqual(context.updateAttempts, 2)
+    XCTAssertEqual(context.applicationContext[WatchMatchDelivery.ownerContextKey] as? String, secondOwner.uuidString)
+    XCTAssertNil(context.applicationContext[WatchMatchDelivery.scopedAggregateSnapshot])
+
+    context.applicationContext[WatchMatchDelivery.scopedAggregateSnapshot] = snapshot
+    context.canDeliver = false
+    auth.ownerID = nil
+    client.handleAuthState(auth.state)
+    XCTAssertEqual(context.updateAttempts, 3)
+    XCTAssertEqual(context.applicationContext[WatchMatchDelivery.ownerContextKey] as? String, "")
+    XCTAssertNil(context.applicationContext[WatchMatchDelivery.scopedAggregateSnapshot])
+  }
+
+  func testWatchRefresh_whenTransportAndInboxFail_reportsOnlyActionableErrorsAndRetriesPublication() async throws {
+    let directory = self.temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let auth = WatchTransferAuth()
+    let ownerID = UUID()
+    auth.ownerID = ownerID
+    let history = WatchTransferHistory()
+    history.shouldFail = true
+    let inbox = IOSWatchMatchInbox(directory: directory)
+    let snapshot = CompletedMatch(match: Match(), events: [], ownerId: ownerID.uuidString)
+    let key = try XCTUnwrap(WatchMatchDelivery.Key(snapshot: snapshot))
+    let context = WatchTransferContext()
+    context.canDeliver = true
+    context.applicationContext[WatchMatchDelivery.ownerContextKey] = ownerID.uuidString
+    let diagnostics = NotificationCenter()
+    var contexts: [String] = []
+    var messages: [String] = []
+    let observer = diagnostics.publisher(for: .syncNonrecoverableError).sink { notification in
+      contexts.append(notification.userInfo?["context"] as? String ?? "")
+      messages.append(notification.userInfo?["error"] as? String ?? "")
+    }
+    defer { observer.cancel() }
+    let client = IOSConnectivitySyncClient(
+      history: history, auth: auth, watchMatchInbox: inbox,
+      diagnosticsNotifications: diagnostics, watchContextOverride: { context.session })
+
+    context.error = NSError(domain: WCErrorDomain, code: WCError.Code.deviceNotPaired.rawValue)
+    client.handleAuthState(auth.state)
+    client.refreshWatchSession(forceOwnerPublication: true)
+    context.error = NSError(domain: WCErrorDomain, code: WCError.Code.watchAppNotInstalled.rawValue)
+    client.refreshWatchSession(forceOwnerPublication: true)
+    XCTAssertEqual(context.updateAttempts, 2)
+
+    try inbox.stage(WatchMatchDelivery.encode(snapshot), key: key)
+    context.error = NSError(
+      domain: WCErrorDomain, code: WCError.Code.invalidParameter.rawValue,
+      userInfo: [NSLocalizedDescriptionKey: ownerID.uuidString])
+    client.refreshWatchSession(forceOwnerPublication: true)
+    await self.drainDiagnostics()
+    XCTAssertEqual(contexts, ["ios.watchMatch.ownerContext", "ios.watchMatch.save"])
+    XCTAssertFalse(messages.joined().contains(ownerID.uuidString))
+    XCTAssertEqual(try inbox.pending(for: ownerID), [key])
+
+    context.error = nil
+    history.shouldFail = false
+    client.refreshWatchSession()
+    XCTAssertEqual(context.updateAttempts, 4)
+    XCTAssertEqual(context.applicationContext[WatchMatchDelivery.ownerContextKey] as? String, ownerID.uuidString)
+    XCTAssertTrue(inbox.isSaved(key))
+  }
+
   func testWatchMatch_whenLocalSaveFails_remainsPendingAndAcknowledgesAfterRelaunch() throws {
     let directory = self.temporaryDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
@@ -196,6 +315,31 @@ final class IOSWatchMatchInboxTests: XCTestCase {
 
   private func temporaryDirectory() -> URL {
     FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  }
+
+  private func drainDiagnostics() async {
+    await withCheckedContinuation { continuation in
+      DispatchQueue.main.async { continuation.resume() }
+    }
+  }
+}
+
+@MainActor
+private final class WatchTransferContext {
+  var canDeliver = false
+  var applicationContext: [String: Any] = [:]
+  var error: Error?
+  private(set) var updateAttempts = 0
+
+  var session: IOSConnectivitySyncClient.WatchContextSession {
+    IOSConnectivitySyncClient.WatchContextSession(
+      canDeliver: self.canDeliver,
+      applicationContext: self.applicationContext,
+      updateApplicationContext: { context in
+        self.updateAttempts += 1
+        if let error = self.error { throw error }
+        self.applicationContext = context
+      })
   }
 }
 

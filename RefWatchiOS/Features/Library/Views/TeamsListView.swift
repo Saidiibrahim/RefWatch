@@ -170,7 +170,7 @@ struct TeamsListView: View {
       self.teams = try self.search.isEmpty ? self.teamStore.loadAllTeams() : self.teamStore
         .searchTeams(query: self.search)
     } catch {
-      AppLog.library.error("Failed to load teams: \(error.localizedDescription, privacy: .public)")
+      AppLog.library.error("Failed to load teams")
       self.teams = []
       self.errorMessage = self.errorDisplayMessage(for: error, fallback: "We couldn't load your teams.")
     }
@@ -183,7 +183,7 @@ struct TeamsListView: View {
       do {
         self.referenceTeams = try await ReferenceCatalogService.fetchReferenceTeams()
       } catch {
-        AppLog.library.error("Failed to load reference teams: \(error.localizedDescription, privacy: .public)")
+        AppLog.library.error("Failed to load reference teams")
       }
       self.isLoadingReferences = false
       self.hasLoadedReferences = true
@@ -195,7 +195,7 @@ struct TeamsListView: View {
       _ = try ReferenceCatalogService.materializeReferenceTeam(reference, into: self.teamStore)
       self.refreshLocal()
     } catch {
-      AppLog.library.error("Failed to materialize reference team: \(error.localizedDescription, privacy: .public)")
+      AppLog.library.error("Failed to materialize reference team")
       self.errorMessage = self.errorDisplayMessage(for: error, fallback: "Unable to add the reference team.")
     }
   }
@@ -222,7 +222,7 @@ struct TeamsListView: View {
       self.showingNewTeam = false
       self.refreshLocal()
     } catch {
-      AppLog.library.error("Failed to create team: \(error.localizedDescription, privacy: .public)")
+      AppLog.library.error("Failed to create team")
       self.errorMessage = self.errorDisplayMessage(for: error, fallback: "Sign in to create teams on iPhone.")
     }
   }
@@ -232,7 +232,7 @@ struct TeamsListView: View {
       try self.teamStore.deleteTeam(team)
       self.refreshLocal()
     } catch {
-      AppLog.library.error("Failed to delete team: \(error.localizedDescription, privacy: .public)")
+      AppLog.library.error("Failed to delete team")
       self.errorMessage = self.errorDisplayMessage(for: error, fallback: "Sign in to delete teams from your library.")
     }
   }

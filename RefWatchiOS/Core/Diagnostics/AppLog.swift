@@ -19,7 +19,6 @@ enum AppLog {
     static let connectivity = Logger(subsystem: subsystem, category: "Connectivity")
     static let auth = Logger(subsystem: subsystem, category: "Authentication")
     static let backend = Logger(subsystem: subsystem, category: "Backend")
-    static let supabase = Logger(subsystem: subsystem, category: "Supabase")
 #else
     // Fallback no-op stubs when OSLog is unavailable
     struct NoopLogger {
@@ -33,6 +32,5 @@ enum AppLog {
     static let connectivity = NoopLogger()
     static let auth = NoopLogger()
     static let backend = NoopLogger()
-    static let supabase = NoopLogger()
 #endif
 }

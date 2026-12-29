@@ -158,7 +158,7 @@ extension AggregateSnapshotBuilder {
       return data.count
     } catch {
       self.log
-        .error("Failed to encode aggregate snapshot during sizing: \(error.localizedDescription, privacy: .public)")
+        .error("Failed to encode aggregate snapshot during sizing")
       return Int.max
     }
   }

@@ -203,11 +203,6 @@ extension SettingsTabView {
             Text(message)
               .font(.subheadline)
               .foregroundStyle(.secondary)
-            if let context = syncDiagnostics.lastErrorContext {
-              Text(context)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-            }
             Button("Dismiss", action: self.syncDiagnostics.dismiss)
               .buttonStyle(.bordered)
           }
@@ -440,7 +435,7 @@ extension SettingsTabView {
       try self.historyStore.wipeAll()
       try self.scheduleStore?.wipeAll()
     } catch {
-      AppLog.history.error("Failed to wipe local history: \(error.localizedDescription, privacy: .public)")
+      AppLog.history.error("Failed to wipe local history")
     }
   }
 }

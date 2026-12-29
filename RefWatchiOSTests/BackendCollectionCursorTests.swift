@@ -314,9 +314,12 @@ final class BackendCollectionCursorTests: XCTestCase {
 
     let remote = MatchQueueRemoteSpy()
     remote.rejectVersionConflict = true
+    let notifications = NotificationCenter()
+    let diagnostics = SyncDiagnosticsCenter(center: notifications)
     var store = try openStore()
     var repository: BackendMatchHistoryRepository? = BackendMatchHistoryRepository(
-      store: store, authStateProvider: auth, api: remote, backlog: EmptyMatchBacklog())
+      store: store, authStateProvider: auth, api: remote, backlog: EmptyMatchBacklog(),
+      diagnosticsNotifications: notifications)
     let match = Match(homeTeam: "Home", awayTeam: "Away")
     let event = MatchEventRecord(
       id: UUID(), timestamp: cachedAt, actualTime: cachedAt, matchTime: "0:00",
@@ -324,6 +327,9 @@ final class BackendCollectionCursorTests: XCTestCase {
     let snapshot = CompletedMatch(completedAt: cachedAt, match: match, events: [event], ownerId: ownerId.uuidString)
     try XCTUnwrap(repository).save(snapshot)
     try await waitUntil { (try? store.fetchRecord(id: snapshot.id)?.recoveryReason) != nil }
+    XCTAssertEqual(diagnostics.lastErrorMessage, "A newer result is online. Open History to review your saved copy.")
+    XCTAssertEqual(diagnostics.lastErrorContext, "match_history.sync")
+    XCTAssertFalse(try XCTUnwrap(diagnostics.lastErrorMessage).contains(snapshot.id.uuidString))
     let original = try XCTUnwrap(store.fetchRecord(id: snapshot.id))
     let draft = original.payload
     let pending = try XCTUnwrap(original.pendingUpload)

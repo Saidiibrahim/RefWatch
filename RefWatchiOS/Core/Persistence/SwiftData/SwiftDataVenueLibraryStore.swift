@@ -17,7 +17,7 @@ import SwiftData
 final class SwiftDataVenueLibraryStore: VenueLibraryStoring {
   private let container: ModelContainer
   private let auth: AuthStateProviding
-  private let log = AppLog.supabase
+  private let log = AppLog.library
   private let changesSubject = PassthroughSubject<[VenueRecord], Never>()
 
   /// Computed property to access the main context
@@ -77,7 +77,6 @@ final class SwiftDataVenueLibraryStore: VenueLibraryStoring {
     self.context.insert(record)
     try self.context.save()
 
-    self.log.info("Created venue: \(name, privacy: .public)")
     self.notifyChanges()
 
     return record
@@ -93,7 +92,6 @@ final class SwiftDataVenueLibraryStore: VenueLibraryStoring {
 
     try self.context.save()
 
-    self.log.info("Updated venue: \(venue.name, privacy: .public)")
     self.notifyChanges()
   }
 
@@ -105,7 +103,6 @@ final class SwiftDataVenueLibraryStore: VenueLibraryStoring {
     self.context.delete(venue)
     try self.context.save()
 
-    self.log.info("Deleted venue: \(venue.name, privacy: .public)")
     self.notifyChanges()
   }
 
@@ -120,7 +117,7 @@ final class SwiftDataVenueLibraryStore: VenueLibraryStoring {
   }
 
   func refreshFromRemote() async throws {
-    // SwiftData store relies on Supabase repository for remote pulls.
+    // The sync repository pulls remote changes.
   }
 
   // MARK: - Internal Helpers
@@ -131,7 +128,7 @@ final class SwiftDataVenueLibraryStore: VenueLibraryStoring {
       let all = try loadAll()
       self.changesSubject.send(all)
     } catch {
-      self.log.error("Failed to load venues for change notification: \(error.localizedDescription, privacy: .public)")
+      self.log.error("Failed to load venues for change notification")
     }
   }
 

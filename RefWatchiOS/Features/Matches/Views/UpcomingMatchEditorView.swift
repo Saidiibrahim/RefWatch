@@ -274,11 +274,11 @@ struct UpcomingMatchEditorView: View {
     do {
       try self.scheduleStore.save(item)
       AppLog.schedule.info(
-        "Saved scheduled match: \(item.homeTeam) vs \(item.awayTeam) @ \(item.kickoff.timeIntervalSince1970, privacy: .public)")
+        "Saved a scheduled match")
       self.onSaved?()
       self.dismiss()
     } catch {
-      AppLog.schedule.error("Scheduled match save failed: \(error.localizedDescription, privacy: .public)")
+      AppLog.schedule.error("Scheduled match save failed")
       self.errorMessage = error.localizedDescription
     }
   }
@@ -426,7 +426,7 @@ struct UpcomingMatchEditorView: View {
     do {
       _ = try self.teamStore.loadAllTeams()
     } catch {
-      AppLog.library.error("Upcoming match team warm load failed: \(error.localizedDescription, privacy: .public)")
+      AppLog.library.error("Upcoming match team warm load failed")
     }
   }
 
