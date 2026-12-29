@@ -126,7 +126,7 @@ struct RefWatchiOSApp: App {
     } else if environment == nil && !usesTestShell {
       ContentUnavailableView(
         "RefWatch Setup Required",
-        systemImage: "gear.badge.exclamationmark",
+        systemImage: "exclamationmark.triangle",
         description: Text("This build is missing its RefWatch sign-in configuration."))
     } else if !authController.isAuthStateResolved {
       if let error = authController.lastError {
