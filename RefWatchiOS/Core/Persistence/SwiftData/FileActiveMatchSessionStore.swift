@@ -6,24 +6,24 @@ final class FileActiveMatchSessionStore: ActiveMatchSessionStoring {
   private let url: URL
 
   init(directory: URL) {
-    url = directory.appendingPathComponent("active-match.json")
+    self.url = directory.appendingPathComponent("active-match.json")
   }
 
   func load() throws -> ActiveMatchSessionSnapshot? {
     do {
-      return try JSONDecoder().decode(ActiveMatchSessionSnapshot.self, from: Data(contentsOf: url))
+      return try JSONDecoder().decode(ActiveMatchSessionSnapshot.self, from: Data(contentsOf: self.url))
     } catch CocoaError.fileReadNoSuchFile {
       return nil
     }
   }
 
   func save(_ snapshot: ActiveMatchSessionSnapshot) throws {
-    try JSONEncoder().encode(snapshot).write(to: url, options: .atomic)
+    try JSONEncoder().encode(snapshot).write(to: self.url, options: .atomic)
   }
 
   func clear() throws {
     do {
-      try FileManager.default.removeItem(at: url)
+      try FileManager.default.removeItem(at: self.url)
     } catch CocoaError.fileNoSuchFile {
       return
     }

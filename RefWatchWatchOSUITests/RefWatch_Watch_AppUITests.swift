@@ -232,7 +232,7 @@ extension RefWatch_Watch_AppUITests {
   @MainActor
   func testLaunchWithWaitingPenaltiesSnapshotOpensFirstKickerScreen() throws {
     let app = XCUIApplication()
-    app.launchEnvironment["REFWATCH_ACTIVE_MATCH_SNAPSHOT_BASE64"] = encodedSnapshot(
+    app.launchEnvironment["REFWATCH_ACTIVE_MATCH_SNAPSHOT_BASE64"] = try encodedSnapshot(
       currentPeriod: 4,
       waitingForPenaltiesStart: true)
 
@@ -244,7 +244,7 @@ extension RefWatch_Watch_AppUITests {
   @MainActor
   func testLaunchWithWaitingHalfTimeSnapshotOpensTimerSurface() throws {
     let app = XCUIApplication()
-    app.launchEnvironment["REFWATCH_ACTIVE_MATCH_SNAPSHOT_BASE64"] = encodedSnapshot(
+    app.launchEnvironment["REFWATCH_ACTIVE_MATCH_SNAPSHOT_BASE64"] = try encodedSnapshot(
       currentPeriod: 1,
       waitingForHalfTimeStart: true,
       matchTime: "45:00")
@@ -255,9 +255,9 @@ extension RefWatch_Watch_AppUITests {
   }
 
   @MainActor
-  func testLaunchWithPendingFinalSaveOffersRetryThenReturnsToIdle() {
+  func testLaunchWithPendingFinalSaveOffersRetryThenReturnsToIdle() throws {
     let app = XCUIApplication()
-    app.launchEnvironment["REFWATCH_ACTIVE_MATCH_SNAPSHOT_BASE64"] = encodedSnapshot(
+    app.launchEnvironment["REFWATCH_ACTIVE_MATCH_SNAPSHOT_BASE64"] = try encodedSnapshot(
       currentPeriod: 2,
       matchTime: "90:00",
       pendingFinalSave: true)
@@ -280,9 +280,12 @@ private func encodedSnapshot(
   penaltyState: EncodedPenaltyShootoutSnapshot = EncodedPenaltyShootoutSnapshot(),
   homeTeam: String = "Home",
   awayTeam: String = "Away"
-) -> String {
+) throws -> String {
   let match = EncodedMatch(
-    homeTeam: homeTeam, awayTeam: awayTeam, hasExtraTime: true, hasPenalties: true,
+    homeTeam: homeTeam,
+    awayTeam: awayTeam,
+    hasExtraTime: true,
+    hasPenalties: true,
     penaltyInitialRounds: penaltyState.initialRounds)
   let snapshot = EncodedActiveMatchSessionSnapshot(
     match: match,
@@ -314,8 +317,7 @@ private func encodedSnapshot(
     penaltyStartEventLogged: penaltyState.isActive,
     pendingCompletion: pendingFinalSave ? EncodedPendingCompletion(match: match) : nil)
 
-  let data = try! JSONEncoder().encode(snapshot)
-  return data.base64EncodedString()
+  return try JSONEncoder().encode(snapshot).base64EncodedString()
 }
 
 private struct EncodedActiveMatchSessionSnapshot: Codable {
@@ -584,15 +586,21 @@ private struct EncodedMatchEventRecord: Codable {}
 
 extension RefWatch_Watch_AppUITests {
   @MainActor
-  func testPenalty_SwapOrder_And_Undo_Interaction() {
+  func testPenalty_SwapOrder_And_Undo_Interaction() throws {
     let app = XCUIApplication()
     let previousMisses = (1...7).map { EncodedPenaltyAttemptDetails(result: "missed", playerNumber: nil, round: $0) }
-    app.launchEnvironment["REFWATCH_ACTIVE_MATCH_SNAPSHOT_BASE64"] = encodedSnapshot(
+    app.launchEnvironment["REFWATCH_ACTIVE_MATCH_SNAPSHOT_BASE64"] = try encodedSnapshot(
       currentPeriod: 5,
       penaltyState: EncodedPenaltyShootoutSnapshot(
-        initialRounds: 10, isActive: true, hasChosenFirstKicker: true,
-        homeTaken: 7, homeResults: Array(repeating: "missed", count: 7), homeAttempts: previousMisses,
-        awayTaken: 7, awayResults: Array(repeating: "missed", count: 7), awayAttempts: previousMisses,
+        initialRounds: 10,
+        isActive: true,
+        hasChosenFirstKicker: true,
+        homeTaken: 7,
+        homeResults: Array(repeating: "missed", count: 7),
+        homeAttempts: previousMisses,
+        awayTaken: 7,
+        awayResults: Array(repeating: "missed", count: 7),
+        awayAttempts: previousMisses,
         attemptStack: (1...7).flatMap { _ in ["Home", "Away"] }),
       homeTeam: "North Harbour Rovers",
       awayTeam: "Westfield Athletic")
@@ -623,15 +631,21 @@ extension RefWatch_Watch_AppUITests {
   }
 
   @MainActor
-  func testSuddenDeath_allowsTheReplyBeforeDeclaringAWinner() {
+  func testSuddenDeath_allowsTheReplyBeforeDeclaringAWinner() throws {
     let app = XCUIApplication()
     let attempts = (1...5).map { EncodedPenaltyAttemptDetails(result: "missed", playerNumber: nil, round: $0) }
-    app.launchEnvironment["REFWATCH_ACTIVE_MATCH_SNAPSHOT_BASE64"] = encodedSnapshot(
+    app.launchEnvironment["REFWATCH_ACTIVE_MATCH_SNAPSHOT_BASE64"] = try encodedSnapshot(
       currentPeriod: 5,
       penaltyState: EncodedPenaltyShootoutSnapshot(
-        initialRounds: 5, isActive: true, hasChosenFirstKicker: true,
-        homeTaken: 5, homeResults: Array(repeating: "missed", count: 5), homeAttempts: attempts,
-        awayTaken: 5, awayResults: Array(repeating: "missed", count: 5), awayAttempts: attempts,
+        initialRounds: 5,
+        isActive: true,
+        hasChosenFirstKicker: true,
+        homeTaken: 5,
+        homeResults: Array(repeating: "missed", count: 5),
+        homeAttempts: attempts,
+        awayTaken: 5,
+        awayResults: Array(repeating: "missed", count: 5),
+        awayAttempts: attempts,
         attemptStack: (1...5).flatMap { _ in ["Home", "Away"] }),
       homeTeam: "North Harbour Rovers",
       awayTeam: "Westfield Athletic")
@@ -648,9 +662,9 @@ extension RefWatch_Watch_AppUITests {
   }
 
   @MainActor
-  func testPenalty_FirstKicker_DoubleTap_IsSafe() {
+  func testPenalty_FirstKicker_DoubleTap_IsSafe() throws {
     let app = XCUIApplication()
-    app.launchEnvironment["REFWATCH_ACTIVE_MATCH_SNAPSHOT_BASE64"] = encodedSnapshot(
+    app.launchEnvironment["REFWATCH_ACTIVE_MATCH_SNAPSHOT_BASE64"] = try encodedSnapshot(
       currentPeriod: 4, waitingForPenaltiesStart: true)
     app.launchRefWatch()
 

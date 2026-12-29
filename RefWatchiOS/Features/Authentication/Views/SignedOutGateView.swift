@@ -13,35 +13,35 @@ struct SignedOutGateView: View {
   var requiresSignInAgain = false
 
   private var supportingText: Color {
-    scheme == .dark ? theme.colors.textSecondary : theme.colors.textInverted.opacity(0.74)
+    self.scheme == .dark ? self.theme.colors.textSecondary : self.theme.colors.textInverted.opacity(0.74)
   }
 
   var body: some View {
     GeometryReader { viewport in
       ScrollView {
         VStack(spacing: 0) {
-          wordmark
+          self.wordmark
           Spacer(minLength: 24)
-          if !typeSize.isAccessibilitySize {
+          if !self.typeSize.isAccessibilitySize {
             MatchPreview()
               .frame(maxWidth: 440)
               .accessibilityHidden(true)
           }
           Spacer(minLength: 28)
-          Text(requiresSignInAgain ? "Sign in again" : "Ready for kick-off?")
+          Text(self.requiresSignInAgain ? "Sign in again" : "Ready for kick-off?")
             .font(.largeTitle.bold())
             .fontDesign(.rounded)
             .accessibilityAddTraits(.isHeader)
           Text("Plan fixtures on iPhone. Track time, goals and cards on Apple Watch, even offline.")
             .font(.body)
-            .foregroundStyle(supportingText)
+            .foregroundStyle(self.supportingText)
             .padding(.top, 12)
             .frame(maxWidth: 350)
           Spacer(minLength: 32)
-          signIn
+          self.signIn
           Text("Use the email address on your invitation. Pair your Watch and sign in before kick-off to sync results.")
             .font(.footnote)
-            .foregroundStyle(supportingText)
+            .foregroundStyle(self.supportingText)
             .padding(.top, 16)
             .frame(maxWidth: 330)
         }
@@ -59,9 +59,9 @@ struct SignedOutGateView: View {
   private var wordmark: some View {
     HStack(spacing: 10) {
       ZStack {
-        RoundedRectangle(cornerRadius: 3).fill(theme.colors.matchCritical)
+        RoundedRectangle(cornerRadius: 3).fill(self.theme.colors.matchCritical)
           .rotationEffect(.degrees(14)).offset(x: 4, y: -2)
-        RoundedRectangle(cornerRadius: 3).fill(theme.colors.matchNeutral)
+        RoundedRectangle(cornerRadius: 3).fill(self.theme.colors.matchNeutral)
           .rotationEffect(.degrees(-12)).offset(x: -4, y: 2)
       }
       .frame(width: 17, height: 24)
@@ -80,28 +80,32 @@ struct SignedOutGateView: View {
           .font(.callout)
           .foregroundStyle(.primary)
           .accessibilityIdentifier("signInError")
-          .accessibilityFocused($focus, equals: .error)
+          .accessibilityFocused(self.$focus, equals: .error)
       }
       Button {
         Task {
-          await auth.signIn()
-          if !auth.isSignedIn { focus = auth.lastError == nil ? .signIn : .error }
+          await self.auth.signIn()
+          if !self.auth.isSignedIn {
+            self.focus = self.auth.lastError == nil ? .signIn : .error
+          }
         }
       } label: {
         HStack(spacing: 10) {
-          if auth.isPerformingAction { ProgressView() }
-          Text(auth.isPerformingAction ? "Opening sign-in…" : "Sign In")
+          if self.auth.isPerformingAction {
+            ProgressView()
+          }
+          Text(self.auth.isPerformingAction ? "Opening sign-in…" : "Sign In")
             .font(.headline)
         }
-        .foregroundStyle(scheme == .dark ? theme.colors.textInverted : .white)
+        .foregroundStyle(self.scheme == .dark ? self.theme.colors.textInverted : .white)
         .frame(maxWidth: .infinity, minHeight: 36)
       }
       .controlSize(.large)
       .buttonStyle(.borderedProminent)
-      .tint(scheme == .dark ? theme.colors.accentSecondary : theme.colors.accentPrimary)
-      .disabled(auth.isPerformingAction)
+      .tint(self.scheme == .dark ? self.theme.colors.accentSecondary : self.theme.colors.accentPrimary)
+      .disabled(self.auth.isPerformingAction)
       .accessibilityHint("Opens secure sign-in in your browser.")
-      .accessibilityFocused($focus, equals: .signIn)
+      .accessibilityFocused(self.$focus, equals: .signIn)
     }
   }
 }

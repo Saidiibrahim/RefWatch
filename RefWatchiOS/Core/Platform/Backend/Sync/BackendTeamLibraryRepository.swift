@@ -18,12 +18,16 @@ final class BackendTeamLibraryRepository: TeamLibraryStoring {
   {
     self.store = store
     self.dateProvider = dateProvider
-    sync = CollectionSyncQueue(
+    self.sync = CollectionSyncQueue(
       store: CollectionSyncStore(
-        component: "team_library", context: store.context,
-        find: store.fetchTeam(id:), publish: store.publishChanges),
-      auth: authStateProvider, notifications: diagnosticsNotifications, dateProvider: dateProvider)
-    sync.start(
+        component: "team_library",
+        context: store.context,
+        find: store.fetchTeam(id:),
+        publish: store.publishChanges),
+      auth: authStateProvider,
+      notifications: diagnosticsNotifications,
+      dateProvider: dateProvider)
+    self.sync.start(
       upload: { [weak self] record, owner in
         guard let self else { throw CancellationError() }
         let bundle = self.makeBundleRequest(for: record, ownerUUID: owner)
@@ -37,72 +41,79 @@ final class BackendTeamLibraryRepository: TeamLibraryStoring {
   }
 
   func refreshFromRemote() async throws {
-    try await sync.refresh()
+    try await self.sync.refresh()
   }
 
-  var changesPublisher: AnyPublisher<[TeamRecord], Never> { store.changesPublisher }
+  var changesPublisher: AnyPublisher<[TeamRecord], Never> {
+    self.store.changesPublisher
+  }
 
-  func loadAllTeams() throws -> [TeamRecord] { try store.loadAllTeams() }
-  func searchTeams(query: String) throws -> [TeamRecord] { try store.searchTeams(query: query) }
+  func loadAllTeams() throws -> [TeamRecord] {
+    try self.store.loadAllTeams()
+  }
+
+  func searchTeams(query: String) throws -> [TeamRecord] {
+    try self.store.searchTeams(query: query)
+  }
 
   func createTeam(name: String, shortName: String?, division: String?) throws -> TeamRecord {
-    _ = try sync.requireOwner()
-    let team = try sync.localChange { try store.createTeam(name: name, shortName: shortName, division: division) }
-    sync.didSave(team.id)
+    _ = try self.sync.requireOwner()
+    let team = try sync.localChange { try self.store.createTeam(name: name, shortName: shortName, division: division) }
+    self.sync.didSave(team.id)
     return team
   }
 
   func updateTeam(_ team: TeamRecord) throws {
-    try sync.check(team)
-    try sync.localChange { try store.updateTeam(team) }
-    sync.didSave(team.id)
+    try self.sync.check(team)
+    try self.sync.localChange { try self.store.updateTeam(team) }
+    self.sync.didSave(team.id)
   }
 
   func deleteTeam(_ team: TeamRecord) throws {
-    try sync.check(team)
-    try sync.delete([team.id])
+    try self.sync.check(team)
+    try self.sync.delete([team.id])
   }
 
   func addPlayer(to team: TeamRecord, name: String, number: Int?) throws -> PlayerRecord {
-    try sync.check(team)
-    let player = try sync.localChange { try store.addPlayer(to: team, name: name, number: number) }
-    sync.didSave(team.id)
+    try self.sync.check(team)
+    let player = try sync.localChange { try self.store.addPlayer(to: team, name: name, number: number) }
+    self.sync.didSave(team.id)
     return player
   }
 
   func updatePlayer(_ player: PlayerRecord) throws {
     guard let team = player.team else { throw BackendAPIError.invalidRequest }
-    try sync.check(team)
-    try sync.localChange { try store.updatePlayer(player) }
-    sync.didSave(team.id)
+    try self.sync.check(team)
+    try self.sync.localChange { try self.store.updatePlayer(player) }
+    self.sync.didSave(team.id)
   }
 
   func deletePlayer(_ player: PlayerRecord) throws {
     guard let team = player.team else { throw BackendAPIError.invalidRequest }
-    try sync.check(team)
-    try sync.localChange { try store.deletePlayer(player) }
-    sync.didSave(team.id)
+    try self.sync.check(team)
+    try self.sync.localChange { try self.store.deletePlayer(player) }
+    self.sync.didSave(team.id)
   }
 
   func addOfficial(to team: TeamRecord, name: String, roleRaw: String) throws -> TeamOfficialRecord {
-    try sync.check(team)
-    let official = try sync.localChange { try store.addOfficial(to: team, name: name, roleRaw: roleRaw) }
-    sync.didSave(team.id)
+    try self.sync.check(team)
+    let official = try sync.localChange { try self.store.addOfficial(to: team, name: name, roleRaw: roleRaw) }
+    self.sync.didSave(team.id)
     return official
   }
 
   func updateOfficial(_ official: TeamOfficialRecord) throws {
     guard let team = official.team else { throw BackendAPIError.invalidRequest }
-    try sync.check(team)
-    try sync.localChange { try store.updateOfficial(official) }
-    sync.didSave(team.id)
+    try self.sync.check(team)
+    try self.sync.localChange { try self.store.updateOfficial(official) }
+    self.sync.didSave(team.id)
   }
 
   func deleteOfficial(_ official: TeamOfficialRecord) throws {
     guard let team = official.team else { throw BackendAPIError.invalidRequest }
-    try sync.check(team)
-    try sync.localChange { try store.deleteOfficial(official) }
-    sync.didSave(team.id)
+    try self.sync.check(team)
+    try self.sync.localChange { try self.store.deleteOfficial(official) }
+    self.sync.didSave(team.id)
   }
 
   private func merge(_ rows: [TeamRemoteContract.RemoteTeam], owner: UUID) throws {
@@ -113,9 +124,10 @@ final class BackendTeamLibraryRepository: TeamLibraryStoring {
             row.officials.allSatisfy({ $0.teamId == row.id && officials.insert($0.id).inserted }),
             row.tags.allSatisfy({ $0.teamId == row.id }) else { throw BackendAPIError.invalidResponse }
     }
-    try sync.merge(rows,
-      insert: { insertRemoteTeam($0) },
-      update: { apply(remote: $0, to: $1, ownerUUID: owner) })
+    try self.sync.merge(
+      rows,
+      insert: { self.insertRemoteTeam($0) },
+      update: { self.apply(remote: $0, to: $1, ownerUUID: owner) })
   }
 
   private func insertRemoteTeam(_ remote: TeamRemoteContract.RemoteTeam) {
@@ -283,12 +295,12 @@ final class BackendTeamLibraryRepository: TeamLibraryStoring {
 extension BackendTeamLibraryRepository: AggregateTeamApplying {
   func upsertTeam(from aggregate: AggregateSnapshotPayload.Team) throws {
     let owner = try sync.requireOwner()
-    try sync.upsert(id: aggregate.id) {
-      _ = try store.upsertFromAggregate(aggregate, ownerSupabaseId: owner.uuidString)
+    try self.sync.upsert(id: aggregate.id) {
+      _ = try self.store.upsertFromAggregate(aggregate, ownerSupabaseId: owner.uuidString)
     }
   }
 
   func deleteTeam(id: UUID) throws {
-    try sync.delete([id])
+    try self.sync.delete([id])
   }
 }

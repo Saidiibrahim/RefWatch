@@ -24,8 +24,11 @@ final class IOSWatchMatchInboxTests: XCTestCase {
     let observer = diagnostics.publisher(for: .syncNonrecoverableError).sink { errors.append($0) }
     defer { observer.cancel() }
     let client = IOSConnectivitySyncClient(
-      history: history, auth: auth, watchMatchInbox: inbox,
-      diagnosticsNotifications: diagnostics, watchContextOverride: { context.session })
+      history: history,
+      auth: auth,
+      watchMatchInbox: inbox,
+      diagnosticsNotifications: diagnostics,
+      watchContextOverride: { context.session })
 
     client.handleAuthState(auth.state)
     client.refreshWatchSession(forceOwnerPublication: true)
@@ -97,8 +100,11 @@ final class IOSWatchMatchInboxTests: XCTestCase {
     }
     defer { observer.cancel() }
     let client = IOSConnectivitySyncClient(
-      history: history, auth: auth, watchMatchInbox: inbox,
-      diagnosticsNotifications: diagnostics, watchContextOverride: { context.session })
+      history: history,
+      auth: auth,
+      watchMatchInbox: inbox,
+      diagnosticsNotifications: diagnostics,
+      watchContextOverride: { context.session })
 
     context.error = NSError(domain: WCErrorDomain, code: WCError.Code.deviceNotPaired.rawValue)
     client.handleAuthState(auth.state)
@@ -109,7 +115,8 @@ final class IOSWatchMatchInboxTests: XCTestCase {
 
     try inbox.stage(WatchMatchDelivery.encode(snapshot), key: key)
     context.error = NSError(
-      domain: WCErrorDomain, code: WCError.Code.invalidParameter.rawValue,
+      domain: WCErrorDomain,
+      code: WCError.Code.invalidParameter.rawValue,
       userInfo: [NSLocalizedDescriptionKey: ownerID.uuidString])
     client.refreshWatchSession(forceOwnerPublication: true)
     await self.drainDiagnostics()
@@ -337,7 +344,9 @@ private final class WatchTransferContext {
       applicationContext: self.applicationContext,
       updateApplicationContext: { context in
         self.updateAttempts += 1
-        if let error = self.error { throw error }
+        if let error = self.error {
+          throw error
+        }
         self.applicationContext = context
       })
   }

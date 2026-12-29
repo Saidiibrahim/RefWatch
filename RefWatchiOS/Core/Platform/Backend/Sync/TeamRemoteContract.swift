@@ -31,7 +31,7 @@ struct TeamRemoteContract {
       let referenceKey: String?
       let createdAt: Date
       let updatedAt: Date
-      var deletedAt: Date? = nil
+      var deletedAt: Date?
     }
 
     struct Member: Equatable {

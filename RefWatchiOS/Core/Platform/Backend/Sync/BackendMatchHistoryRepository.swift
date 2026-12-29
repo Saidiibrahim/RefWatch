@@ -178,10 +178,15 @@ extension BackendMatchHistoryRepository {
     return try store.fetchRecoveryRecords().filter { belongsTo($0, owner: session.ownerId) }.map { record in
       let snapshot = try? recoverySnapshot(record, owner: session.ownerId)
       let reason = record.recoveryReason.flatMap(MatchRecoveryReason.init(rawValue:)) ?? .needsAttention
-      return .init(id: record.id, homeTeam: snapshot?.match.homeTeam ?? record.homeTeam,
-        awayTeam: snapshot?.match.awayTeam ?? record.awayTeam, homeScore: snapshot?.match.homeScore ?? record.homeScore,
+      return .init(
+        id: record.id,
+        homeTeam: snapshot?.match.homeTeam ?? record.homeTeam,
+        awayTeam: snapshot?.match.awayTeam ?? record.awayTeam,
+        homeScore: snapshot?.match.homeScore ?? record.homeScore,
         awayScore: snapshot?.match.awayScore ?? record.awayScore,
-        completedAt: snapshot?.completedAt ?? record.completedAt, eventCount: snapshot?.events.count, reason: reason)
+        completedAt: snapshot?.completedAt ?? record.completedAt,
+        eventCount: snapshot?.events.count,
+        reason: reason)
     }.sorted { $0.completedAt > $1.completedAt }
   }
 
@@ -564,15 +569,22 @@ extension BackendMatchHistoryRepository {
             existing.needsRemoteDeletion = false
           } else {
             let tombstone = CompletedMatchRecord(
-              id: remote.id, completedAt: deletedAt, ownerId: ownerUUID.uuidString,
-              homeTeam: "", awayTeam: "", homeScore: 0, awayScore: 0,
-              payload: Data(), remoteUpdatedAt: remote.updatedAt)
+              id: remote.id,
+              completedAt: deletedAt,
+              ownerId: ownerUUID.uuidString,
+              homeTeam: "",
+              awayTeam: "",
+              homeScore: 0,
+              awayScore: 0,
+              payload: Data(),
+              remoteUpdatedAt: remote.updatedAt)
             tombstone.deletedAt = deletedAt
             store.context.insert(tombstone)
           }
         } else if let record = existing {
           guard record.deletedAt == nil, BackendQuery.shouldApplyCollectionRow(
-            updatedAt: remote.updatedAt, over: record.remoteUpdatedAt,
+            updatedAt: remote.updatedAt,
+            over: record.remoteUpdatedAt,
             localNeedsRemoteSync: record.needsRemoteSync) else { continue }
           record.payload = try SwiftDataMatchHistoryStore.encode(makeCompletedMatch(from: bundle))
           record.completedAt = remote.completedAt

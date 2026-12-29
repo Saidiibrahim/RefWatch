@@ -11,7 +11,9 @@ final class WorkOSAuthControllerTests: XCTestCase {
     let adapter = WorkOSSDKAuthAdapter(clientId: "client_UnitTest", stateStore: pending)
     let url = try await adapter.authorizationURL()
     let query = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
-    func field(_ name: String) -> String? { query.first { $0.name == name }?.value }
+    func field(_ name: String) -> String? {
+      query.first { $0.name == name }?.value
+    }
     XCTAssertEqual(url.scheme, "https")
     XCTAssertEqual(url.host, "api.workos.com")
     XCTAssertEqual(url.path, "/user_management/authorize")
@@ -96,7 +98,7 @@ final class WorkOSAuthControllerTests: XCTestCase {
     XCTAssertFalse(controller.isSignedIn)
   }
 
-  func testCallback_whenURLDoesNotMatchRegistration_ignoresIt() async {
+  func testCallback_whenURLDoesNotMatchRegistration_ignoresIt() async throws {
     let adapter = WorkOSAuthAdapterStub()
     let controller = WorkOSAuthController(adapter: adapter)
     await controller.restoreSessionIfAvailable()
@@ -111,13 +113,14 @@ final class WorkOSAuthControllerTests: XCTestCase {
       "ai.ibby.refwatch://auth/callback?code=fake&code=duplicate&state=present",
     ]
     for callback in wrongCallbacks {
-      await controller.handleCallback(URL(string: callback)!)
+      try await controller.handleCallback(XCTUnwrap(URL(string: callback)))
     }
     XCTAssertEqual(adapter.callbackCount, 0)
     XCTAssertEqual(controller.state, .signedOut)
 
     adapter.user = "user_a"
-    await controller.handleCallback(URL(string: WorkOSSDKAuthAdapter.callbackURI + "?code=fake&state=test")!)
+    try await controller
+      .handleCallback(XCTUnwrap(URL(string: WorkOSSDKAuthAdapter.callbackURI + "?code=fake&state=test")))
     XCTAssertEqual(adapter.callbackCount, 1)
     XCTAssertEqual(controller.currentUserId, "user_a")
   }
@@ -205,12 +208,13 @@ final class WorkOSAuthControllerTests: XCTestCase {
     await controller.restoreSessionIfAvailable()
     var receivedDenials: [BackendAccountDenial] = []
     let access = AccountSessionAccess(
-      identity: Self.identity("user_a"), controller: controller,
+      identity: Self.identity("user_a"),
+      controller: controller,
       onAccountDenial: { receivedDenials.append($0) })
     let requestStarted = expectation(description: "Account A has sent a request")
     let transport = DelayedUnauthorizedTransport(requestStarted: requestStarted)
-    let client = BackendAPIClient(
-      baseURL: URL(string: "https://api.refwatch.test")!, tokenProvider: access, transport: transport)
+    let client = try BackendAPIClient(
+      baseURL: XCTUnwrap(URL(string: "https://api.refwatch.test")), tokenProvider: access, transport: transport)
     let request = Task { try await client.sendWithoutResponse(path: "/api/matches", method: .post) }
     await fulfillment(of: [requestStarted], timeout: 2)
 
@@ -241,8 +245,12 @@ final class WorkOSAuthControllerTests: XCTestCase {
     let subscription = provider.statePublisher.sink { state in
       published.append(state)
       if case let .signedIn(userId, _, _) = state {
-        if userId == Self.identity("user_a").appUserId { aReady.fulfill() }
-        if userId == Self.identity("user_b").appUserId { bReady.fulfill() }
+        if userId == Self.identity("user_a").appUserId {
+          aReady.fulfill()
+        }
+        if userId == Self.identity("user_b").appUserId {
+          bReady.fulfill()
+        }
       }
     }
     defer { subscription.cancel() }
@@ -271,7 +279,9 @@ final class WorkOSAuthControllerTests: XCTestCase {
     let provider = BackendAuthStateProvider(workOSStateProvider: controller, identityProvider: identities)
     let failed = expectation(description: "Mismatched identity rejected")
     let subscription = provider.$resolutionState.sink {
-      if case .failed = $0 { failed.fulfill() }
+      if case .failed = $0 {
+        failed.fulfill()
+      }
     }
     defer { subscription.cancel() }
 
@@ -301,41 +311,53 @@ private final class WorkOSAuthAdapterStub: WorkOSAuthAdapting {
   var onTokenRequest: (() async -> String)?
   private var tokenContinuation: CheckedContinuation<String, Never>?
 
-  init(user: String? = nil) { self.user = user }
+  init(user: String? = nil) {
+    self.user = user
+  }
 
   func restoreUser() async throws -> WorkOSUserSnapshot? {
-    if let restoreError { throw restoreError }
-    return user.map { WorkOSUserSnapshot(id: $0, email: nil, displayName: nil) }
+    if let restoreError {
+      throw restoreError
+    }
+    return self.user.map { WorkOSUserSnapshot(id: $0, email: nil, displayName: nil) }
   }
 
   func signIn() async throws -> WorkOSUserSnapshot {
-    if let signInError { throw signInError }
+    if let signInError {
+      throw signInError
+    }
     let snapshot = try await restoreUser()
     return try XCTUnwrap(snapshot)
   }
 
   func completeSignIn(callbackURL: URL) async throws -> WorkOSUserSnapshot {
-    callbackCount += 1
-    return try await signIn()
+    self.callbackCount += 1
+    return try await self.signIn()
   }
 
   func sessionToken(forWorkOSUserId subject: String) async throws -> String {
-    if let tokenError { throw tokenError }
-    if let onTokenRequest { return await onTokenRequest() }
+    if let tokenError {
+      throw tokenError
+    }
+    if let onTokenRequest {
+      return await onTokenRequest()
+    }
     return "token-\(subject)"
   }
 
   func waitForToken() async -> String {
-    await withCheckedContinuation { tokenContinuation = $0 }
+    await withCheckedContinuation { self.tokenContinuation = $0 }
   }
 
   func finishToken(_ token: String) {
-    tokenContinuation?.resume(returning: token)
-    tokenContinuation = nil
-    onTokenRequest = nil
+    self.tokenContinuation?.resume(returning: token)
+    self.tokenContinuation = nil
+    self.onTokenRequest = nil
   }
 
-  func signOut() async throws { user = nil }
+  func signOut() async throws {
+    self.user = nil
+  }
 }
 
 @MainActor
@@ -347,26 +369,27 @@ private final class IdentityProviderStub: AuthenticatedIdentityProviding {
     forWorkOSUserId subject: String,
     forceRefresh _: Bool) async throws -> AuthenticatedIdentity
   {
-    WorkOSAuthControllerTests.identity(overrideSubject ?? subject)
+    WorkOSAuthControllerTests.identity(self.overrideSubject ?? subject)
   }
 
   func invalidateCachedIdentity(forWorkOSUserId subject: String) {
-    invalidated.append(subject)
+    self.invalidated.append(subject)
   }
 }
-
 
 @MainActor
 private final class DelayedUnauthorizedTransport: BackendHTTPTransport {
   private let requestStarted: XCTestExpectation
   private var pending: CheckedContinuation<Void, Never>?
 
-  init(requestStarted: XCTestExpectation) { self.requestStarted = requestStarted }
+  init(requestStarted: XCTestExpectation) {
+    self.requestStarted = requestStarted
+  }
 
   func data(for request: URLRequest) async throws -> (Data, URLResponse) {
     await withCheckedContinuation {
-      pending = $0
-      requestStarted.fulfill()
+      self.pending = $0
+      self.requestStarted.fulfill()
     }
     return (Data(), HTTPURLResponse(url: request.url!, statusCode: 401, httpVersion: nil, headerFields: nil)!)
   }
@@ -376,7 +399,7 @@ private final class DelayedUnauthorizedTransport: BackendHTTPTransport {
   }
 
   func reject() {
-    pending?.resume()
-    pending = nil
+    self.pending?.resume()
+    self.pending = nil
   }
 }

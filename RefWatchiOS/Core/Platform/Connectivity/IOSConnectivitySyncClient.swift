@@ -386,7 +386,7 @@ extension IOSConnectivitySyncClient {
         if !shouldRepublish { return true }
         context[WatchMatchDelivery.scopedAggregateSnapshot] = previousSnapshot
       }
-    } else if !shouldRepublish && !needsClear && previousOwner == "" {
+    } else if !shouldRepublish && !needsClear && previousOwner?.isEmpty == true {
       return true
     }
     do {
@@ -466,7 +466,8 @@ extension IOSConnectivitySyncClient {
 
   #if canImport(WatchConnectivity)
   private func canDeliver(to session: WCSession) -> Bool {
-    session.delegate === self && session.activationState == .activated && session.isPaired && session.isWatchAppInstalled
+    session.delegate === self && session.activationState == .activated
+      && session.isPaired && session.isWatchAppInstalled
   }
 
   private func isMissingCounterpart(_ error: Error) -> Bool {

@@ -37,7 +37,9 @@ final class WorkOSAuthController: ObservableObject, @preconcurrency AuthStatePro
     return userId
   }
 
-  var isSignedIn: Bool { currentUserId != nil }
+  var isSignedIn: Bool {
+    self.currentUserId != nil
+  }
 
   var currentEmail: String? {
     guard case let .signedIn(_, email, _) = state else { return nil }
@@ -50,107 +52,111 @@ final class WorkOSAuthController: ObservableObject, @preconcurrency AuthStatePro
   }
 
   var statePublisher: AnyPublisher<AuthState, Never> {
-    $state.removeDuplicates().eraseToAnyPublisher()
+    self.$state.removeDuplicates().eraseToAnyPublisher()
   }
 
   var authStateResolvedPublisher: AnyPublisher<Bool, Never> {
-    $isAuthStateResolved.removeDuplicates().eraseToAnyPublisher()
+    self.$isAuthStateResolved.removeDuplicates().eraseToAnyPublisher()
   }
 
   func restoreSessionIfAvailable() async {
-    guard !isAuthStateResolved, !isPerformingAction else { return }
-    isPerformingAction = true
-    lastError = nil
+    guard !self.isAuthStateResolved, !self.isPerformingAction else { return }
+    self.isPerformingAction = true
+    self.lastError = nil
     do {
-      publish(try await adapter.restoreUser())
+      try await self.publish(self.adapter.restoreUser())
     } catch {
-      lastError = .restoreFailed
+      self.lastError = .restoreFailed
     }
-    isPerformingAction = false
+    self.isPerformingAction = false
     if let callback = pendingCallback {
-      pendingCallback = nil
-      await handleCallback(callback)
+      self.pendingCallback = nil
+      await self.handleCallback(callback)
     }
   }
 
   func signIn() async {
-    guard isAuthStateResolved, currentUserId == nil, !isPerformingAction else { return }
-    await finishSignIn { try await self.adapter.signIn() }
+    guard self.isAuthStateResolved, self.currentUserId == nil, !self.isPerformingAction else { return }
+    await self.finishSignIn { try await self.adapter.signIn() }
   }
 
   func handleCallback(_ url: URL) async {
-    guard WorkOSSDKAuthAdapter.isCallbackURL(url), currentUserId == nil else { return }
-    if !isAuthStateResolved && isPerformingAction {
-      pendingCallback = url
+    guard WorkOSSDKAuthAdapter.isCallbackURL(url), self.currentUserId == nil else { return }
+    if !self.isAuthStateResolved, self.isPerformingAction {
+      self.pendingCallback = url
       return
     }
-    guard !isPerformingAction else { return }
-    await finishSignIn { try await self.adapter.completeSignIn(callbackURL: url) }
+    guard !self.isPerformingAction else { return }
+    await self.finishSignIn { try await self.adapter.completeSignIn(callbackURL: url) }
   }
 
   func signOut() async throws {
-    guard !isPerformingAction else { return }
-    isPerformingAction = true
+    guard !self.isPerformingAction else { return }
+    self.isPerformingAction = true
     defer { isPerformingAction = false }
 
     do {
-      try await adapter.signOut()
-      publish(nil)
-      lastError = nil
+      try await self.adapter.signOut()
+      self.publish(nil)
+      self.lastError = nil
     } catch {
-      lastError = .signOutFailed
+      self.lastError = .signOutFailed
       throw WorkOSAuthError.signOutFailed
     }
   }
 
   func sessionToken() async throws -> String {
     guard let subject = currentUserId else { throw WorkOSAuthError.signedOut }
-    return try await sessionToken(forWorkOSUserId: subject, generation: sessionGeneration)
+    return try await self.sessionToken(forWorkOSUserId: subject, generation: self.sessionGeneration)
   }
 
   func sessionToken(forWorkOSUserId subject: String, generation: UUID) async throws -> String {
-    guard matchesSession(subject: subject, generation: generation) else {
+    guard self.matchesSession(subject: subject, generation: generation) else {
       throw WorkOSAuthError.signedOut
     }
     do {
       let token = try await adapter.sessionToken(forWorkOSUserId: subject)
-      guard matchesSession(subject: subject, generation: generation) else {
+      guard self.matchesSession(subject: subject, generation: generation) else {
         throw WorkOSAuthError.signedOut
       }
       return token
     } catch WorkOSAuthError.signedOut {
-      if matchesSession(subject: subject, generation: generation) { publish(nil) }
+      if self.matchesSession(subject: subject, generation: generation) {
+        self.publish(nil)
+      }
       throw WorkOSAuthError.signedOut
     }
   }
 
   func matchesSession(subject: String, generation: UUID) -> Bool {
-    currentUserId == subject && sessionGeneration == generation
+    self.currentUserId == subject && self.sessionGeneration == generation
   }
 
   private func finishSignIn(_ operation: () async throws -> WorkOSUserSnapshot) async {
-    isPerformingAction = true
-    lastError = nil
+    self.isPerformingAction = true
+    self.lastError = nil
     defer { isPerformingAction = false }
     do {
-      publish(try await operation())
+      try await self.publish(operation())
     } catch WorkOSAuthError.temporarilyUnavailable {
-      lastError = .temporarilyUnavailable
+      self.lastError = .temporarilyUnavailable
     } catch WorkOSAuthError.canceled {
       // Browser cancellation returns to the sign-in screen.
     } catch is CancellationError {
       return
     } catch {
-      lastError = .signInFailed
+      self.lastError = .signInFailed
     }
   }
 
   private func publish(_ user: WorkOSUserSnapshot?) {
-    if currentUserId != user?.id { sessionGeneration = UUID() }
-    state = user.map {
+    if self.currentUserId != user?.id {
+      self.sessionGeneration = UUID()
+    }
+    self.state = user.map {
       .signedIn(userId: $0.id, email: $0.email, displayName: $0.displayName)
     } ?? .signedOut
-    isAuthStateResolved = true
+    self.isAuthStateResolved = true
   }
 }
 
@@ -174,9 +180,21 @@ extension WorkOSAuthController {
 
 @MainActor
 private final class PreviewWorkOSAuthAdapter: WorkOSAuthAdapting {
-  func restoreUser() async throws -> WorkOSUserSnapshot? { nil }
-  func signIn() async throws -> WorkOSUserSnapshot { throw WorkOSAuthError.signInFailed }
-  func completeSignIn(callbackURL: URL) async throws -> WorkOSUserSnapshot { throw WorkOSAuthError.signInFailed }
-  func sessionToken(forWorkOSUserId subject: String) async throws -> String { "preview-session-token" }
+  func restoreUser() async throws -> WorkOSUserSnapshot? {
+    nil
+  }
+
+  func signIn() async throws -> WorkOSUserSnapshot {
+    throw WorkOSAuthError.signInFailed
+  }
+
+  func completeSignIn(callbackURL: URL) async throws -> WorkOSUserSnapshot {
+    throw WorkOSAuthError.signInFailed
+  }
+
+  func sessionToken(forWorkOSUserId subject: String) async throws -> String {
+    "preview-session-token"
+  }
+
   func signOut() async throws {}
 }

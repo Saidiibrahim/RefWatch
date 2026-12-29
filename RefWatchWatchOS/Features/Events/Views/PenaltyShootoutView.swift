@@ -115,8 +115,13 @@ struct PenaltyShootoutView: View {
     let turn = self.matchViewModel.penaltyTurnID
     return HStack(spacing: self.layout.dimension(self.theme.spacing.xs, minimum: 4)) {
       if isDecided {
-        Button(action: { self.handleEndShootout(turn: turn) }) {
-          self.actionTitle("End Shootout", foreground: self.theme.colors.textPrimary, background: self.theme.colors.accentPrimary)
+        Button {
+          self.handleEndShootout(turn: turn)
+        } label: {
+          self.actionTitle(
+            "End Shootout",
+            foreground: self.theme.colors.textPrimary,
+            background: self.theme.colors.accentPrimary)
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("endShootoutButton")
@@ -125,7 +130,10 @@ struct PenaltyShootoutView: View {
         Button {
           self.recordKick(for: teamToKick, result: .scored, turn: turn)
         } label: {
-          self.actionTitle("Score", foreground: self.theme.colors.textInverted, background: self.theme.colors.matchPositive)
+          self.actionTitle(
+            "Score",
+            foreground: self.theme.colors.textInverted,
+            background: self.theme.colors.matchPositive)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text("Score penalty for \(teamName)"))
@@ -134,7 +142,10 @@ struct PenaltyShootoutView: View {
         Button {
           self.recordKick(for: teamToKick, result: .missed, turn: turn)
         } label: {
-          self.actionTitle("Miss", foreground: self.theme.colors.textPrimary, background: self.theme.colors.backgroundElevated)
+          self.actionTitle(
+            "Miss",
+            foreground: self.theme.colors.textPrimary,
+            background: self.theme.colors.backgroundElevated)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text("Miss penalty for \(teamName)"))
@@ -257,7 +268,8 @@ private struct PenaltyTeamPanel: View {
   private func roundDot(_ index: Int) -> some View {
     if index >= self.results.count {
       Circle().strokeBorder(
-        self.isActive && index == self.results.count ? self.theme.colors.matchPositive : self.theme.colors.textSecondary,
+        self.isActive && index == self.results.count ? self.theme.colors.matchPositive : self.theme.colors
+          .textSecondary,
         lineWidth: 1)
     } else if self.results[index] == .scored {
       Circle().fill(self.theme.colors.matchPositive)
@@ -270,13 +282,11 @@ private struct PenaltyTeamPanel: View {
 }
 
 #Preview("Penalties – 41mm") {
-    PenaltyShootoutView(matchViewModel: MatchViewModel(haptics: WatchHaptics()), lifecycle: MatchLifecycleCoordinator())
-        .watchLayoutScale(WatchLayoutScale(category: .compact))
-        
+  PenaltyShootoutView(matchViewModel: MatchViewModel(haptics: WatchHaptics()), lifecycle: MatchLifecycleCoordinator())
+    .watchLayoutScale(WatchLayoutScale(category: .compact))
 }
 
 #Preview("Penalties – Ultra") {
-    PenaltyShootoutView(matchViewModel: MatchViewModel(haptics: WatchHaptics()), lifecycle: MatchLifecycleCoordinator())
-        .watchLayoutScale(WatchLayoutScale(category: .expanded))
-        
+  PenaltyShootoutView(matchViewModel: MatchViewModel(haptics: WatchHaptics()), lifecycle: MatchLifecycleCoordinator())
+    .watchLayoutScale(WatchLayoutScale(category: .expanded))
 }

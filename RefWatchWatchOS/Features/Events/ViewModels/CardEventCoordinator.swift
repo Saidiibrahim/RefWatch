@@ -33,55 +33,37 @@ import SwiftUI
   }
 
   func handleRecipientSelection(_ recipient: CardRecipientType) {
-    print("DEBUG: Selected recipient: \(recipient)")
     self.selectedRecipient = recipient
     switch recipient {
     case .player:
-      print("DEBUG: Moving to player number input")
       self.currentStep = .playerNumber(recipient)
     case .teamOfficial:
-      print("DEBUG: Moving to team official selection")
       self.currentStep = .teamOfficial
     }
   }
 
   func handlePlayerSelection(_ selection: PlayerSelectionResult) {
-    print("DEBUG: Selected player: \(String(describing: selection))")
     self.selectedPlayer = selection
     self.currentStep = .reason(isTeamOfficial: false)
   }
 
   func handleTeamOfficial(_ selection: TeamOfficialSelectionResult) {
-    print("DEBUG: Selected team official: \(String(describing: selection))")
     self.selectedOfficial = selection
-    print("DEBUG: Moving to reason selection with isTeamOfficial=true")
     self.currentStep = .reason(isTeamOfficial: true)
   }
 
   func handleReason(_ reason: MisconductReason) {
-    print("DEBUG: Selected reason: \(reason.displayText)")
     self.selectedReason = reason
     self.recordCard()
-    print("DEBUG: Moving to complete state")
     self.currentStep = .complete
   }
 
   private func recordCard() {
-    guard let reason = selectedReason else {
-      print("DEBUG: Cannot record card - missing reason")
-      return
-    }
+    guard let reason = selectedReason else { return }
 
-    print(
-      "DEBUG: Recording card - Type: \(self.cardType), Reason: \(reason.displayText), " +
-        "Player: \(String(describing: self.selectedPlayer)), " +
-        "Official: \(String(describing: self.selectedOfficial))")
-
-    // Use canonical card type directly
     let recipientType: CardRecipientType = self.selectedRecipient ?? .player
     let team: TeamSide = self.selectedTeam == .home ? .home : .away
 
-    // Use new comprehensive recordCard method
     self.matchViewModel.recordCard(
       team: team,
       cardType: self.cardType,
@@ -94,8 +76,6 @@ import SwiftUI
       reason: reason.displayText,
       reasonCode: reason.code,
       reasonTitle: reason.title)
-
-    print("DEBUG: Successfully recorded card using new system")
   }
 
   /// Resets the coordinator to its initial state.

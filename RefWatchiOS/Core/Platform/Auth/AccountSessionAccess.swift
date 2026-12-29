@@ -24,45 +24,64 @@ final class AccountSessionAccess: @preconcurrency AuthStateProviding, SessionTok
     self.controller = controller
     self.onRevoke = onRevoke
     self.onAccountDenial = onAccountDenial
-    generation = controller.sessionGeneration
-    states = CurrentValueSubject(.signedIn(userId: identity.appUserId, email: identity.email, displayName: identity.displayName))
-    subscription = controller.statePublisher.sink { [weak self] _ in
+    self.generation = controller.sessionGeneration
+    self.states = CurrentValueSubject(.signedIn(
+      userId: identity.appUserId,
+      email: identity.email,
+      displayName: identity.displayName))
+    self.subscription = controller.statePublisher.sink { [weak self] _ in
       guard let self, !self.isCurrent else { return }
       self.revoke()
     }
   }
 
   var isCurrent: Bool {
-    !revoked && controller.matchesSession(subject: identity.workosUserId, generation: generation)
+    !self.revoked && self.controller.matchesSession(subject: self.identity.workosUserId, generation: self.generation)
   }
 
-  var state: AuthState { isCurrent ? states.value : .signedOut }
-  var currentUserId: String? { isCurrent ? identity.appUserId : nil }
-  var currentEmail: String? { isCurrent ? identity.email : nil }
-  var currentDisplayName: String? { isCurrent ? identity.displayName : nil }
-  var statePublisher: AnyPublisher<AuthState, Never> { states.removeDuplicates().eraseToAnyPublisher() }
+  var state: AuthState {
+    self.isCurrent ? self.states.value : .signedOut
+  }
+
+  var currentUserId: String? {
+    self.isCurrent ? self.identity.appUserId : nil
+  }
+
+  var currentEmail: String? {
+    self.isCurrent ? self.identity.email : nil
+  }
+
+  var currentDisplayName: String? {
+    self.isCurrent ? self.identity.displayName : nil
+  }
+
+  var statePublisher: AnyPublisher<AuthState, Never> {
+    self.states.removeDuplicates().eraseToAnyPublisher()
+  }
 
   func revoke() {
-    guard !revoked else { return }
-    revoked = true
-    states.send(.signedOut)
-    onRevoke()
+    guard !self.revoked else { return }
+    self.revoked = true
+    self.states.send(.signedOut)
+    self.onRevoke()
   }
 
   func handleAccountDenial(_ reason: BackendAccountDenial) {
-    guard isCurrent else { return }
-    revoke()
-    onAccountDenial(reason)
+    guard self.isCurrent else { return }
+    self.revoke()
+    self.onAccountDenial(reason)
   }
 
   func assertCurrentSession() throws {
-    guard isCurrent else { throw WorkOSAuthError.signedOut }
+    guard self.isCurrent else { throw WorkOSAuthError.signedOut }
   }
 
   func sessionToken() async throws -> String {
-    try assertCurrentSession()
-    let token = try await controller.sessionToken(forWorkOSUserId: identity.workosUserId, generation: generation)
-    try assertCurrentSession()
+    try self.assertCurrentSession()
+    let token = try await controller.sessionToken(
+      forWorkOSUserId: self.identity.workosUserId,
+      generation: self.generation)
+    try self.assertCurrentSession()
     return token
   }
 }

@@ -245,7 +245,7 @@ struct MatchRemoteContract {
     let id: UUID
     let ownerId: UUID
     let status: String
-    var scheduledMatchId: UUID? = nil
+    var scheduledMatchId: UUID?
     let startedAt: Date?
     let completedAt: Date
     let durationSeconds: Int?
@@ -269,7 +269,7 @@ struct MatchRemoteContract {
     let finalScore: MatchBundleRequest.FinalScorePayload?
     let sourceDeviceId: String?
     let updatedAt: Date
-    var deletedAt: Date? = nil
+    var deletedAt: Date?
   }
 
   struct RemotePeriod: Equatable {

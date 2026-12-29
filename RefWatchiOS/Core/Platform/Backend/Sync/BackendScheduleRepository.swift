@@ -21,9 +21,13 @@ final class BackendScheduleRepository: ScheduleStoring {
     self.dateProvider = dateProvider
     sync = CollectionSyncQueue(
       store: CollectionSyncStore(
-        component: "schedule", context: store.context,
-        find: store.record(id:), publish: store.publishSnapshot),
-      auth: authStateProvider, notifications: diagnosticsNotifications, dateProvider: dateProvider)
+        component: "schedule",
+        context: store.context,
+        find: store.record(id:),
+        publish: store.publishSnapshot),
+      auth: authStateProvider,
+      notifications: diagnosticsNotifications,
+      dateProvider: dateProvider)
     sync.start(
       pullInterval: pullInterval,
       upload: { [weak self] record, owner in
@@ -68,7 +72,8 @@ final class BackendScheduleRepository: ScheduleStoring {
   }
 
   private func merge(_ rows: [ScheduleRemoteContract.RemoteScheduledMatch], owner: UUID) throws {
-    try sync.merge(rows,
+    try sync.merge(
+      rows,
       insert: { try insertRemoteMatch($0, ownerUUID: owner) },
       update: { apply(remote: $0, to: $1, ownerUUID: owner) })
   }

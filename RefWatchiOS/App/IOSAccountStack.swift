@@ -54,7 +54,7 @@ final class IOSAccountStack {
     let scope = environment.accountScope(for: userId)
     let (container, directory) = try Self.makeAccountStore(scope: scope)
     let notifications = NotificationCenter()
-    diagnostics = SyncDiagnosticsCenter(center: notifications)
+    self.diagnostics = SyncDiagnosticsCenter(center: notifications)
 
     let backend = BackendAPIClient(
       baseURL: environment.baseURL,
@@ -88,30 +88,35 @@ final class IOSAccountStack {
       api: BackendVenueRepositoryAPI(client: backend),
       diagnosticsNotifications: notifications)
 
-    historyStore = history
-    matchSyncController = history
-    journalStore = BackendJournalRepository(
+    self.historyStore = history
+    self.matchSyncController = history
+    self.journalStore = BackendJournalRepository(
       authStateProvider: auth, api: BackendJournalRepositoryAPI(client: backend))
-    scheduleStore = schedule
-    teamStore = teams
-    competitionStore = competitions
-    venueStore = venues
-    matchViewModel = MatchViewModel(
+    self.scheduleStore = schedule
+    self.teamStore = teams
+    self.competitionStore = competitions
+    self.venueStore = venues
+    self.matchViewModel = MatchViewModel(
       history: history,
       haptics: IOSHaptics(),
       lifecycleHaptics: IOSMatchLifecycleHaptics(),
       activeMatchSessionStore: FileActiveMatchSessionStore(directory: directory),
       scheduleStatusUpdater: MatchScheduleStatusUpdater(scheduleStore: schedule))
-    syncController = ConnectivitySyncController(
-      history: history, auth: auth, teamStore: teams, competitionStore: competitions, venueStore: venues,
-      scheduleStore: schedule, diagnosticsNotifications: notifications)
-    session = auth
-    client = backend
-    deletionService = BackendAccountDeletionService(client: backend, identity: identity)
-    referenceCatalog = BackendReferenceCatalogService(client: backend)
+    self.syncController = ConnectivitySyncController(
+      history: history,
+      auth: auth,
+      teamStore: teams,
+      competitionStore: competitions,
+      venueStore: venues,
+      scheduleStore: schedule,
+      diagnosticsNotifications: notifications)
+    self.session = auth
+    self.client = backend
+    self.deletionService = BackendAccountDeletionService(client: backend, identity: identity)
+    self.referenceCatalog = BackendReferenceCatalogService(client: backend)
     let fixtureChanges = schedule.changesPublisher.map { _ in () }
     let resultChanges = NotificationCenter.default.publisher(for: .matchHistoryDidChange).map { _ in () }
-    fixtureObservation = fixtureChanges.merge(with: resultChanges)
+    self.fixtureObservation = fixtureChanges.merge(with: resultChanges)
       .receive(on: DispatchQueue.main)
       .sink { [weak self] _ in self?.reconcileCompletedFixtures() }
   }
@@ -120,45 +125,48 @@ final class IOSAccountStack {
     let container = try DefaultModelContainerBuilder().makeInMemory(schema: Self.schema)
     let history = SwiftDataMatchHistoryStore(container: container, auth: testAuth)
     let teams = InMemoryTeamLibraryStore()
-    historyStore = history
-    matchSyncController = nil
-    journalStore = InMemoryJournalStore()
-    scheduleStore = InMemoryScheduleStore()
-    teamStore = teams
-    competitionStore = InMemoryCompetitionLibraryStore()
-    venueStore = InMemoryVenueLibraryStore()
-    matchViewModel = MatchViewModel(history: history, haptics: NoopHaptics(), lifecycleHaptics: NoopMatchLifecycleHaptics())
-    syncController = nil
-    session = nil
-    client = nil
-    deletionService = nil
-    diagnostics = SyncDiagnosticsCenter(center: NotificationCenter())
+    self.historyStore = history
+    self.matchSyncController = nil
+    self.journalStore = InMemoryJournalStore()
+    self.scheduleStore = InMemoryScheduleStore()
+    self.teamStore = teams
+    self.competitionStore = InMemoryCompetitionLibraryStore()
+    self.venueStore = InMemoryVenueLibraryStore()
+    self.matchViewModel = MatchViewModel(
+      history: history,
+      haptics: NoopHaptics(),
+      lifecycleHaptics: NoopMatchLifecycleHaptics())
+    self.syncController = nil
+    self.session = nil
+    self.client = nil
+    self.deletionService = nil
+    self.diagnostics = SyncDiagnosticsCenter(center: NotificationCenter())
     #if DEBUG
-    referenceCatalog = UITestReferenceCatalogService()
+    self.referenceCatalog = UITestReferenceCatalogService()
     if TestEnvironment.launchesSignedInUITestShell {
       _ = try teams.createTeam(name: "Metro Library FC", shortName: "MLF", division: "UI Test")
       _ = try teams.createTeam(name: "Rivals Library FC", shortName: "RLF", division: "UI Test")
     }
     #else
-    referenceCatalog = nil
+    self.referenceCatalog = nil
     #endif
   }
 
   func stop() {
-    fixtureObservation?.cancel()
-    session?.revoke()
-    syncController?.stop()
+    self.fixtureObservation?.cancel()
+    self.session?.revoke()
+    self.syncController?.stop()
   }
 
   private func reconcileCompletedFixtures() {
-    guard session?.isCurrent == true else { return }
-    let fixtures = scheduleStore.loadAll().filter { $0.status == .scheduled || $0.status == .inProgress }
+    guard self.session?.isCurrent == true else { return }
+    let fixtures = self.scheduleStore.loadAll().filter { $0.status == .scheduled || $0.status == .inProgress }
     guard !fixtures.isEmpty else { return }
-    let completed = (try? historyStore.loadAll()) ?? []
+    let completed = (try? self.historyStore.loadAll()) ?? []
     let completedFixtureIds = Set(completed.compactMap(\.scheduledMatchId))
     for var fixture in fixtures where completedFixtureIds.contains(fixture.id) {
       fixture.status = .completed
-      try? scheduleStore.save(fixture)
+      try? self.scheduleStore.save(fixture)
     }
   }
 
@@ -173,7 +181,7 @@ final class IOSAccountStack {
       schema: schema,
       url: directory.appendingPathComponent("RefWatch.store"),
       cloudKitDatabase: .none)
-    return (try ModelContainer(for: schema, configurations: [configuration]), directory)
+    return try (ModelContainer(for: self.schema, configurations: [configuration]), directory)
   }
 }
 

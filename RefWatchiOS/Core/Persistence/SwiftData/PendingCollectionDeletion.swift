@@ -9,7 +9,7 @@ final class PendingCollectionDeletion {
   var rowID: UUID
 
   init(collection: String, rowID: UUID) {
-    key = Self.key(collection: collection, rowID: rowID)
+    self.key = Self.key(collection: collection, rowID: rowID)
     self.collection = collection
     self.rowID = rowID
   }

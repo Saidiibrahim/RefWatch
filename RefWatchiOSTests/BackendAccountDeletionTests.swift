@@ -15,7 +15,7 @@ final class BackendAccountDeletionTests: XCTestCase {
   private let date = "2026-12-29T01:02:03.456Z"
 
   func testSubmit_whenFirstResponseIsLost_replaysTheSameOwnerRequestAndReturnsReceipt() async throws {
-    let auth = WorkOSAuthController.previewSignedIn(userId: identity.workosUserId)
+    let auth = WorkOSAuthController.previewSignedIn(userId: self.identity.workosUserId)
     let access = AccountSessionAccess(identity: identity, controller: auth)
     let transport = DeletionTransport([
       .failure(URLError(.networkConnectionLost)),
@@ -25,7 +25,7 @@ final class BackendAccountDeletionTests: XCTestCase {
 
     let receipt = try await BackendAccountDeletionService(client: client, identity: identity).submit()
 
-    XCTAssertEqual(receipt.requestedAt, parsedDate)
+    XCTAssertEqual(receipt.requestedAt, self.parsedDate)
     XCTAssertEqual(transport.requests.count, 2)
     for request in transport.requests {
       XCTAssertEqual(request.httpMethod, "POST")
@@ -33,21 +33,21 @@ final class BackendAccountDeletionTests: XCTestCase {
       XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer preview-session-token")
       let json = try JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody))
       XCTAssertEqual(json as? [String: String], [
-        "appUserId": identity.appUserId,
-        "workosUserId": identity.workosUserId,
+        "appUserId": self.identity.appUserId,
+        "workosUserId": self.identity.workosUserId,
       ])
     }
   }
 
   func testSubmit_whenSettingsSessionIsStale_doesNotSendARequest() async {
-    let auth = WorkOSAuthController.previewSignedIn(userId: identity.workosUserId)
+    let auth = WorkOSAuthController.previewSignedIn(userId: self.identity.workosUserId)
     let access = AccountSessionAccess(identity: identity, controller: auth)
     let transport = DeletionTransport([])
     let client = BackendAPIClient(baseURL: environment.baseURL, tokenProvider: access, transport: transport)
     access.revoke()
 
     do {
-      _ = try await BackendAccountDeletionService(client: client, identity: identity).submit()
+      _ = try await BackendAccountDeletionService(client: client, identity: self.identity).submit()
       XCTFail("A stale settings screen must not send a deletion request")
     } catch BackendAPIError.unauthenticated {
       XCTAssertTrue(transport.requests.isEmpty)
@@ -60,16 +60,20 @@ final class BackendAccountDeletionTests: XCTestCase {
     let suiteName = "BackendAccountDeletionTests.\(UUID().uuidString)"
     let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
     defer { defaults.removePersistentDomain(forName: suiteName) }
-    let auth = WorkOSAuthController.previewSignedIn(userId: identity.workosUserId)
-    let initial = DeletionTransport([.success((200, try JSONEncoder().encode(identity)))])
+    let auth = WorkOSAuthController.previewSignedIn(userId: self.identity.workosUserId)
+    let initial = try DeletionTransport([.success((200, JSONEncoder().encode(self.identity)))])
     let identityClient = BackendAPIClient(baseURL: environment.baseURL, tokenProvider: auth, transport: initial)
     let identityProvider = BackendIdentityProvider(client: identityClient, environment: environment, defaults: defaults)
     let backendAuth = BackendAuthStateProvider(workOSStateProvider: auth, identityProvider: identityProvider)
     let ready = expectation(description: "Verified app account")
-    let subscription = backendAuth.$resolutionState.sink { if $0 == .ready { ready.fulfill() } }
+    let subscription = backendAuth.$resolutionState.sink {
+      if $0 == .ready {
+        ready.fulfill()
+      }
+    }
     defer { subscription.cancel() }
     await fulfillment(of: [ready], timeout: 2)
-    XCTAssertNotNil(defaults.data(forKey: environment.identityCacheKey))
+    XCTAssertNotNil(defaults.data(forKey: self.environment.identityCacheKey))
 
     let transport = DeletionTransport([
       .success((403, Data(#"{"error":"forbidden_reference"}"#.utf8))),
@@ -85,7 +89,7 @@ final class BackendAccountDeletionTests: XCTestCase {
       XCTFail("Expected a forbidden reference")
     } catch BackendAPIError.forbidden {
       XCTAssertTrue(access.isCurrent)
-      XCTAssertNotNil(defaults.data(forKey: environment.identityCacheKey))
+      XCTAssertNotNil(defaults.data(forKey: self.environment.identityCacheKey))
     }
 
     do {
@@ -96,7 +100,7 @@ final class BackendAccountDeletionTests: XCTestCase {
       XCTAssertEqual(backendAuth.resolutionState, .denied(reason))
       XCTAssertFalse(access.isCurrent)
     }
-    XCTAssertNil(defaults.data(forKey: environment.identityCacheKey))
+    XCTAssertNil(defaults.data(forKey: self.environment.identityCacheKey))
 
     let offlineClient = BackendAPIClient(
       baseURL: environment.baseURL,
@@ -104,7 +108,9 @@ final class BackendAccountDeletionTests: XCTestCase {
       transport: DeletionTransport([.failure(URLError(.notConnectedToInternet))]))
     let offlineIdentity = BackendIdentityProvider(client: offlineClient, environment: environment, defaults: defaults)
     do {
-      _ = try await offlineIdentity.authenticatedIdentity(forWorkOSUserId: identity.workosUserId, forceRefresh: false)
+      _ = try await offlineIdentity.authenticatedIdentity(
+        forWorkOSUserId: self.identity.workosUserId,
+        forceRefresh: false)
       XCTFail("A denied account must not recover an offline owner mapping")
     } catch BackendAPIError.transport {
       XCTAssertNil(backendAuth.currentUserId)
@@ -115,13 +121,17 @@ final class BackendAccountDeletionTests: XCTestCase {
     let suiteName = "BackendAuthRejectionTests.\(UUID().uuidString)"
     let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
     defer { defaults.removePersistentDomain(forName: suiteName) }
-    let auth = WorkOSAuthController.previewSignedIn(userId: identity.workosUserId)
-    let initial = DeletionTransport([.success((200, try JSONEncoder().encode(identity)))])
+    let auth = WorkOSAuthController.previewSignedIn(userId: self.identity.workosUserId)
+    let initial = try DeletionTransport([.success((200, JSONEncoder().encode(self.identity)))])
     let identityClient = BackendAPIClient(baseURL: environment.baseURL, tokenProvider: auth, transport: initial)
     let identityProvider = BackendIdentityProvider(client: identityClient, environment: environment, defaults: defaults)
     let backendAuth = BackendAuthStateProvider(workOSStateProvider: auth, identityProvider: identityProvider)
     let ready = expectation(description: "Current identity is ready")
-    let subscription = backendAuth.$resolutionState.sink { if $0 == .ready { ready.fulfill() } }
+    let subscription = backendAuth.$resolutionState.sink {
+      if $0 == .ready {
+        ready.fulfill()
+      }
+    }
     defer { subscription.cancel() }
     await fulfillment(of: [ready], timeout: 2)
 
@@ -135,7 +145,7 @@ final class BackendAccountDeletionTests: XCTestCase {
       XCTFail("Expected a temporary service failure")
     } catch BackendAPIError.server(status: 503, message: nil) {
       XCTAssertTrue(access.isCurrent)
-      XCTAssertNotNil(defaults.data(forKey: environment.identityCacheKey))
+      XCTAssertNotNil(defaults.data(forKey: self.environment.identityCacheKey))
     }
 
     do {
@@ -144,7 +154,7 @@ final class BackendAccountDeletionTests: XCTestCase {
     } catch BackendAPIError.accountDenied(.sessionRejected) {
       XCTAssertFalse(access.isCurrent)
       XCTAssertEqual(backendAuth.resolutionState, .denied(.sessionRejected))
-      XCTAssertNil(defaults.data(forKey: environment.identityCacheKey))
+      XCTAssertNil(defaults.data(forKey: self.environment.identityCacheKey))
       XCTAssertEqual(transport.requests.count, 2, "The rejected mutation must not be replayed automatically")
     }
   }
@@ -152,7 +162,7 @@ final class BackendAccountDeletionTests: XCTestCase {
   private var parsedDate: Date? {
     let formatter = ISO8601DateFormatter()
     formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    return formatter.date(from: date)
+    return formatter.date(from: self.date)
   }
 }
 
@@ -166,8 +176,8 @@ private final class DeletionTransport: BackendHTTPTransport {
   }
 
   func data(for request: URLRequest) async throws -> (Data, URLResponse) {
-    requests.append(request)
-    guard !results.isEmpty else { throw URLError(.unsupportedURL) }
+    self.requests.append(request)
+    guard !self.results.isEmpty else { throw URLError(.unsupportedURL) }
     let (status, data) = try results.removeFirst().get()
     return (
       data,
@@ -176,7 +186,8 @@ private final class DeletionTransport: BackendHTTPTransport {
 
   func stream(for request: URLRequest) async throws -> BackendHTTPStream {
     let (body, response) = try await data(for: request)
-    return BackendHTTPStream(response: response as! HTTPURLResponse, bytes: AsyncThrowingStream {
+    let http = try XCTUnwrap(response as? HTTPURLResponse)
+    return BackendHTTPStream(response: http, bytes: AsyncThrowingStream {
       $0.yield(body)
       $0.finish()
     })

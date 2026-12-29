@@ -474,7 +474,9 @@ private struct SubstitutionPlayerSelectionView: View {
   }
 
   private func selectionOrder(for player: SubstitutionSelectablePlayer) -> Int? {
-    guard let index = self.selections.firstIndex(where: { $0.participantId == player.participantId }) else { return nil }
+    guard let index = self.selections.firstIndex(where: { $0.participantId == player.participantId }) else {
+        return nil
+    }
     return index + 1
   }
 

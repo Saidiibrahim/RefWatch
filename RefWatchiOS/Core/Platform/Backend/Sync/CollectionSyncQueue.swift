@@ -34,8 +34,10 @@ final class CollectionSyncQueue<Record: CollectionSyncRecord> {
   private var pull: ((UUID, Date) async throws -> Void)?
 
   init(
-    store: CollectionSyncStore<Record>, auth: AuthStateProviding,
-    notifications: NotificationCenter, dateProvider: @escaping () -> Date,
+    store: CollectionSyncStore<Record>,
+    auth: AuthStateProviding,
+    notifications: NotificationCenter,
+    dateProvider: @escaping () -> Date,
     now: @escaping () -> Date = Date.init)
   {
     self.store = store
@@ -43,11 +45,12 @@ final class CollectionSyncQueue<Record: CollectionSyncRecord> {
     self.notifications = notifications
     self.dateProvider = dateProvider
     self.now = now
-    boundOwner = auth.currentUserId.flatMap(UUID.init(uuidString:))
-    subscription = auth.statePublisher.sink { [weak self] state in
+    self.boundOwner = auth.currentUserId.flatMap(UUID.init(uuidString:))
+    self.subscription = auth.statePublisher.sink { [weak self] state in
       guard let self else { return }
       guard case let .signedIn(id, _, _) = state,
-            let owner = self.boundOwner, UUID(uuidString: id) == owner else {
+            let owner = self.boundOwner, UUID(uuidString: id) == owner
+      else {
         self.invalidate()
         return
       }
@@ -68,12 +71,12 @@ final class CollectionSyncQueue<Record: CollectionSyncRecord> {
     pull: @escaping (UUID, Date) async throws -> Void)
   {
     self.upload = upload
-    deleteRemote = delete
+    self.deleteRemote = delete
     self.pull = pull
-    guard ownerID != nil else { return }
+    guard self.ownerID != nil else { return }
     Task { [weak self] in await self?.refreshInBackground() }
     guard let pullInterval, pullInterval > 0 else { return }
-    periodic = Task { [weak self] in
+    self.periodic = Task { [weak self] in
       while !Task.isCancelled {
         do { try await Task.sleep(for: .seconds(pullInterval)) } catch { return }
         guard let self, self.ownerID != nil else { return }
@@ -93,31 +96,33 @@ final class CollectionSyncQueue<Record: CollectionSyncRecord> {
   }
 
   func localChange<Result>(_ save: () throws -> Result) throws -> Result {
-    _ = try requireOwner()
-    return try store.localChange(save)
+    _ = try self.requireOwner()
+    return try self.store.localChange(save)
   }
 
   func check(_ record: Record) throws {
-    try store.requireOwner(record, requireOwner())
+    try self.store.requireOwner(record, self.requireOwner())
   }
 
   func delete(_ ids: Set<UUID>) throws {
     guard !ids.isEmpty else { return }
-    try store.delete(ids, owner: requireOwner())
-    for id in ids { entries[id] = Entry(id: id, kind: .delete) }
-    schedule()
-    store.publish()
+    try self.store.delete(ids, owner: self.requireOwner())
+    for id in ids {
+      self.entries[id] = Entry(id: id, kind: .delete)
+    }
+    self.schedule()
+    self.store.publish()
   }
 
   func upsert(id: UUID, save: () throws -> Void) throws {
-    try store.upsert(id: id, owner: requireOwner(), save: save)
-    didSave(id)
+    try self.store.upsert(id: id, owner: self.requireOwner(), save: save)
+    self.didSave(id)
   }
 
   func didSave(_ id: UUID) {
-    guard ownerID != nil else { return }
-    entries[id] = Entry(id: id, kind: .upload)
-    schedule()
+    guard self.ownerID != nil else { return }
+    self.entries[id] = Entry(id: id, kind: .upload)
+    self.schedule()
   }
 
   func merge<Row: CollectionRemoteRow>(
@@ -126,11 +131,13 @@ final class CollectionSyncQueue<Record: CollectionSyncRecord> {
     update: (Row, Record) throws -> Void) throws
   {
     try Task.checkCancellation()
-    try store.merge(rows, owner: requireOwner(), insert: insert, update: update)
+    try self.store.merge(rows, owner: self.requireOwner(), insert: insert, update: update)
   }
 
   func refresh(retryBlocked: Bool = true) async throws {
-    if let refreshTask { return try await refreshTask.value }
+    if let refreshTask {
+      return try await refreshTask.value
+    }
     let owner = try requireOwner()
     let task = Task { @MainActor [weak self] in
       guard let self else { throw CancellationError() }
@@ -164,48 +171,52 @@ final class CollectionSyncQueue<Record: CollectionSyncRecord> {
 
   private func refreshInBackground() async {
     do {
-      try await refresh(retryBlocked: false)
+      try await self.refresh(retryBlocked: false)
     } catch {
-      if ownerID != nil { AppLog.backend.error("Library refresh unavailable") }
+      if self.ownerID != nil {
+        AppLog.backend.error("Library refresh unavailable")
+      }
     }
   }
 
   private func invalidate() {
-    guard boundOwner != nil else { return }
-    boundOwner = nil
-    refreshTask?.cancel()
-    periodic?.cancel()
-    pump?.cancel()
-    wake?.cancel()
-    entries.removeAll()
-    publishStatus()
+    guard self.boundOwner != nil else { return }
+    self.boundOwner = nil
+    self.refreshTask?.cancel()
+    self.periodic?.cancel()
+    self.pump?.cancel()
+    self.wake?.cancel()
+    self.entries.removeAll()
+    self.publishStatus()
   }
 
   private func readyBatch() -> [Entry] {
-    let instant = now()
-    return entries.values.filter { ($0.readyAt ?? .distantFuture) <= instant }.sorted {
-      if $0.kind != $1.kind { return $0.kind == .delete }
+    let instant = self.now()
+    return self.entries.values.filter { ($0.readyAt ?? .distantFuture) <= instant }.sorted {
+      if $0.kind != $1.kind {
+        return $0.kind == .delete
+      }
       return $0.id < $1.id
     }
   }
 
   private func schedule() {
-    wake?.cancel()
-    wake = nil
-    publishStatus()
-    guard ownerID != nil, pump == nil, refreshTask == nil, !entries.isEmpty else { return }
-    let batch = readyBatch()
+    self.wake?.cancel()
+    self.wake = nil
+    self.publishStatus()
+    guard self.ownerID != nil, self.pump == nil, self.refreshTask == nil, !self.entries.isEmpty else { return }
+    let batch = self.readyBatch()
     if batch.isEmpty {
       guard let next = entries.values.compactMap(\.readyAt).min() else { return }
-      let delay = max(0, next.timeIntervalSince(now()))
-      wake = Task { [weak self] in
+      let delay = max(0, next.timeIntervalSince(self.now()))
+      self.wake = Task { [weak self] in
         do { try await Task.sleep(for: .seconds(delay)) } catch { return }
         guard !Task.isCancelled else { return }
         self?.schedule()
       }
       return
     }
-    pump = Task { [weak self] in
+    self.pump = Task { [weak self] in
       guard let self else { return }
       await self.process(batch)
       self.pump = nil
@@ -218,8 +229,8 @@ final class CollectionSyncQueue<Record: CollectionSyncRecord> {
   private func process(_ batch: [Entry]) async {
     guard let owner = ownerID, let upload, let deleteRemote else { return }
     for entry in batch {
-      guard ownerID == owner, !Task.isCancelled else { return }
-      guard isCurrent(entry) else { continue }
+      guard self.ownerID == owner, !Task.isCancelled else { return }
+      guard self.isCurrent(entry) else { continue }
       do {
         switch entry.kind {
         case .delete:
@@ -228,51 +239,57 @@ final class CollectionSyncQueue<Record: CollectionSyncRecord> {
           } catch BackendAPIError.server(status: 404, message: "not_found") {
             // Idempotent retry after the previous response was lost.
           }
-          guard isCurrent(entry) else { continue }
-          try store.confirmDeletion(id: entry.id)
+          guard self.isCurrent(entry) else { continue }
+          try self.store.confirmDeletion(id: entry.id)
         case .upload:
           if let record = try store.find(entry.id), record.needsRemoteSync {
-            try store.requireOwner(record, owner)
+            try self.store.requireOwner(record, owner)
             let editedAt = record.lastModifiedAt
             let received = try await upload(record, owner)
-            guard isCurrent(entry) else { continue }
+            guard self.isCurrent(entry) else { continue }
             if let latest = try store.find(entry.id), latest.needsRemoteSync {
-              try store.requireOwner(latest, owner)
+              try self.store.requireOwner(latest, owner)
               guard latest === record, latest.lastModifiedAt == editedAt else {
-                entries[entry.id] = Entry(id: entry.id, kind: .upload)
+                self.entries[entry.id] = Entry(id: entry.id, kind: .upload)
                 continue
               }
-              try store.confirmUpload(latest, updatedAt: received, now: dateProvider())
+              try self.store.confirmUpload(latest, updatedAt: received, now: self.dateProvider())
             }
           }
         }
-        if isCurrent(entry) { entries.removeValue(forKey: entry.id) }
+        if self.isCurrent(entry) {
+          self.entries.removeValue(forKey: entry.id)
+        }
       } catch {
-        guard isCurrent(entry) else { continue }
+        guard self.isCurrent(entry) else { continue }
         var failed = entry
         failed.failures += 1
-        failed.readyAt = Self.retryDelay(after: error, failures: failed.failures).map { now().addingTimeInterval($0) }
-        entries[entry.id] = failed
+        failed.readyAt = Self.retryDelay(after: error, failures: failed.failures)
+          .map { self.now().addingTimeInterval($0) }
+        self.entries[entry.id] = failed
         if failed.readyAt == nil {
           let deleting = entry.kind == .delete
-          let context = store.component + (deleting ? ".delete" : ".sync")
+          let context = self.store.component + (deleting ? ".delete" : ".sync")
           let message = deleting
             ? "An item couldn’t be removed online. Refresh to retry."
             : "A change couldn’t sync. It’s still saved on this device."
-          notifications.post(name: .syncNonrecoverableError, object: nil, userInfo: ["error": message, "context": context])
+          self.notifications.post(
+            name: .syncNonrecoverableError,
+            object: nil,
+            userInfo: ["error": message, "context": context])
         }
       }
     }
   }
 
   private func isCurrent(_ entry: Entry) -> Bool {
-    ownerID != nil && !Task.isCancelled && entries[entry.id]?.ticket == entry.ticket
+    self.ownerID != nil && !Task.isCancelled && self.entries[entry.id]?.ticket == entry.ticket
   }
 
   static func retryDelay(after error: Error, failures: Int) -> TimeInterval? {
     if let failure = error as? BackendAPIError {
       switch failure {
-      case .server(let code, _) where code == 408 || code == 429 || code >= 500: break
+      case let .server(code, _) where code == 408 || code == 429 || code >= 500: break
       case .transport, .localAuthenticationUnavailable: break
       // A fixture can reach the Worker before its newly created team.
       case .forbidden(message: "forbidden_reference") where Record.self == ScheduledMatchRecord.self: break
@@ -283,12 +300,12 @@ final class CollectionSyncQueue<Record: CollectionSyncRecord> {
   }
 
   private func publishStatus() {
-    let deletes = entries.values.count { $0.kind == .delete }
+    let deletes = self.entries.values.count { $0.kind == .delete }
     var info: [String: Any] = [
-      "component": store.component, "pendingPushes": entries.count - deletes, "pendingDeletions": deletes,
-      "signedIn": ownerID != nil, "timestamp": dateProvider(),
+      "component": store.component, "pendingPushes": self.entries.count - deletes, "pendingDeletions": deletes,
+      "signedIn": self.ownerID != nil, "timestamp": self.dateProvider(),
     ]
-    info["nextRetry"] = entries.values.compactMap(\.readyAt).filter { $0 != .distantPast }.min()
-    notifications.post(name: .syncStatusUpdate, object: nil, userInfo: info)
+    info["nextRetry"] = self.entries.values.compactMap(\.readyAt).filter { $0 != .distantPast }.min()
+    self.notifications.post(name: .syncStatusUpdate, object: nil, userInfo: info)
   }
 }

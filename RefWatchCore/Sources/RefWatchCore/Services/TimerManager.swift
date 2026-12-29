@@ -67,7 +67,8 @@ public final class TimerManager: @unchecked Sendable { // @Observable in app; ob
             self.periodStartTime = try container.decodeIfPresent(Date.self, forKey: .periodStartTime)
             self.halfTimeStartTime = try container.decodeIfPresent(Date.self, forKey: .halfTimeStartTime)
             self.stoppageStartTime = try container.decodeIfPresent(Date.self, forKey: .stoppageStartTime)
-            self.stoppageAccumulated = try container.decodeIfPresent(TimeInterval.self, forKey: .stoppageAccumulated) ?? 0
+            self.stoppageAccumulated = try container.decodeIfPresent(
+                TimeInterval.self, forKey: .stoppageAccumulated) ?? 0
             self.isInStoppage = try container.decodeIfPresent(Bool.self, forKey: .isInStoppage) ?? false
             self.didRequestHalftimeDurationCue =
                 try container.decodeIfPresent(Bool.self, forKey: .didRequestHalftimeDurationCue) ?? false
@@ -450,7 +451,8 @@ public final class TimerManager: @unchecked Sendable { // @Observable in app; ob
         // End of period
         if let match = self.activeMatch,
            let start = self.periodStartTime,
-           self.now().timeIntervalSince(start) >= self.perPeriodDurationSeconds(for: match, currentPeriod: self.activePeriod)
+           self.now().timeIntervalSince(start) >= self.perPeriodDurationSeconds(
+               for: match, currentPeriod: self.activePeriod)
         {
             stopPeriodTimer()
             guard let onPeriodEnd = self.onPeriodEnd else { return }

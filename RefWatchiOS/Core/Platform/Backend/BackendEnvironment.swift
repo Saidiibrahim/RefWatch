@@ -71,7 +71,11 @@ struct BackendEnvironment: Equatable {
     return digest.map { String(format: "%02x", $0) }.joined()
   }
 
-  private static func value(for key: String, in infoDictionary: [String: Any]?, environment: [String: String]) -> String {
+  private static func value(
+      for key: String,
+      in infoDictionary: [String: Any]?,
+      environment: [String: String]
+  ) -> String {
     let value = [infoDictionary?[key] as? String, environment[key]]
       .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
       .first { !$0.isEmpty && !$0.contains("$(") }

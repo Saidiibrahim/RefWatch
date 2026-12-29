@@ -168,7 +168,10 @@ extension SettingsTabView {
           }
           Button("Cancel", role: .cancel) {}
         } message: {
-          Text("Deleting your account removes your profile, cloud match history, schedules, teams, and other synced data. You’ll be signed out after submitting the request. Deletion is expected within 7 days.")
+          Text("""
+            Deleting your account removes your profile, cloud match history, schedules, teams, and other synced data. \
+            You’ll be signed out after submitting the request. Deletion is expected within 7 days.
+            """)
         }
       }
     }

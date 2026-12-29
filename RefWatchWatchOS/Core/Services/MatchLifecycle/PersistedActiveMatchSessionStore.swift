@@ -57,7 +57,8 @@ final class PersistedActiveMatchSessionStore: ActiveMatchSessionStoring {
 
   func save(_ snapshot: ActiveMatchSessionSnapshot) throws {
     let data = try self.encoder.encode(snapshot)
-    try FileManager.default.createDirectory(at: self.fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(
+        at: self.fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
     try data.write(to: self.fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     self.defaults?.removeObject(forKey: Self.storeKey)
   }

@@ -124,8 +124,6 @@ struct MatchSetupView: View {
         goalType: GoalDetails.GoalType,
         playerSelection: PlayerSelectionResult)
     {
-        print(
-            "DEBUG: Recording goal - Type: \(goalType.rawValue), Player: \(String(describing: playerSelection)), Team: \(teamType)")
         let scoringTeam: TeamSide
         switch goalType {
         case .regular, .freeKick, .penalty:
@@ -140,8 +138,6 @@ struct MatchSetupView: View {
             playerNumber: playerSelection.number,
             playerName: playerSelection.name
         )
-        print("DEBUG: Goal recording completed successfully using new system")
-        print("DEBUG: Navigating to middle screen...")
         viewModel.setSelectedTab(1)
     }
 

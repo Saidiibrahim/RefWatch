@@ -179,7 +179,7 @@ struct UpcomingMatchEditorView: View {
             self.applyImportSheet(normalizedSheet, for: importDraft.side)
           },
           replaceConfirmationMessage: self.sheet(for: importDraft.side).hasAnyEntries
-            ? "\(importDraft.side.title) match sheet already has entries. Applying this import will replace the entire side."
+            ? "\(importDraft.side.title) match sheet already has entries. Importing will replace the entire side."
             : nil)
       }
     }

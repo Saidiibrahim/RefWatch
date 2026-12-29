@@ -4,6 +4,14 @@ import XCTest
 
 @MainActor
 final class BackendAPIClientTests: XCTestCase {
+  private let firstIdentity = Data(#"""
+    {
+      "appUserId": "67d622c8-9976-4e8c-b47b-1883495e21a9",
+      "workosUserId": "user_a",
+      "email": null,
+      "displayName": null
+    }
+    """#.utf8)
   private let environment = BackendEnvironment(
     baseURL: URL(string: "https://api.refwatch.test")!, workOSClientId: "client_UnitTest")
 
@@ -35,7 +43,14 @@ final class BackendAPIClientTests: XCTestCase {
   func testSend_whenAuthenticated_attachesBearerTokenAndDecodesResponse() async throws {
     let transport = BackendTransportSpy(
       status: 200,
-      body: #"{"appUserId":"67d622c8-9976-4e8c-b47b-1883495e21a9","workosUserId":"user_workos-not-a-uuid","email":"ref@example.com","displayName":"Ref"}"#.data(using: .utf8)!)
+      body: Data(#"""
+        {
+          "appUserId": "67d622c8-9976-4e8c-b47b-1883495e21a9",
+          "workosUserId": "user_workos-not-a-uuid",
+          "email": "ref@example.com",
+          "displayName": "Ref"
+        }
+        """#.utf8))
     let client = BackendAPIClient(
       baseURL: URL(string: "https://api.refwatch.test")!,
       tokenProvider: SessionTokenStub(token: "workos-session-token"),
@@ -53,7 +68,7 @@ final class BackendAPIClientTests: XCTestCase {
   func testSend_whenBackendReturns401_surfacesRejectedSessionWithoutServerText() async {
     let transport = BackendTransportSpy(
       status: 401,
-      body: #"{"message":"Session expired"}"#.data(using: .utf8)!)
+      body: Data(#"{"message":"Session expired"}"#.utf8))
     let client = makeClient(transport: transport)
 
     do {
@@ -77,7 +92,7 @@ final class BackendAPIClientTests: XCTestCase {
   }
 
   func testSend_whenBackendReturns422_preservesValidationBody() async {
-    let body = #"{"message":"match_id is invalid","field":"match_id"}"#.data(using: .utf8)!
+    let body = Data(#"{"message":"match_id is invalid","field":"match_id"}"#.utf8)
     let transport = BackendTransportSpy(status: 422, body: body)
     let client = makeClient(transport: transport)
 
@@ -104,8 +119,15 @@ final class BackendAPIClientTests: XCTestCase {
   }
 
   func testIdentityProvider_whenWorkOSAccountChanges_doesNotReusePreviousIdentity() async throws {
-    let first = #"{"appUserId":"67d622c8-9976-4e8c-b47b-1883495e21a9","workosUserId":"user_a","email":null,"displayName":null}"#.data(using: .utf8)!
-    let second = #"{"appUserId":"36fdd44e-f96e-48d4-ab20-bc12aec3d4f8","workosUserId":"user_b","email":null,"displayName":null}"#.data(using: .utf8)!
+    let first = self.firstIdentity
+    let second = Data(#"""
+      {
+        "appUserId": "36fdd44e-f96e-48d4-ab20-bc12aec3d4f8",
+        "workosUserId": "user_b",
+        "email": null,
+        "displayName": null
+      }
+      """#.utf8)
     let transport = BackendSequenceTransport(bodies: [first, first, second])
     let client = BackendAPIClient(
       baseURL: URL(string: "https://api.refwatch.test")!,
@@ -127,7 +149,7 @@ final class BackendAPIClientTests: XCTestCase {
     let suiteName = "BackendIdentityProviderTests.\(UUID().uuidString)"
     let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
     defer { defaults.removePersistentDomain(forName: suiteName) }
-    let identityBody = #"{"appUserId":"67d622c8-9976-4e8c-b47b-1883495e21a9","workosUserId":"user_a","email":null,"displayName":null}"#.data(using: .utf8)!
+    let identityBody = self.firstIdentity
     let onlineClient = BackendAPIClient(
       baseURL: URL(string: "https://api.refwatch.test")!,
       tokenProvider: SessionTokenStub(token: "token"),
@@ -174,7 +196,7 @@ final class BackendAPIClientTests: XCTestCase {
     let suiteName = "BackendIdentityProviderTests.\(UUID().uuidString)"
     let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
     defer { defaults.removePersistentDomain(forName: suiteName) }
-    let identityBody = #"{"appUserId":"67d622c8-9976-4e8c-b47b-1883495e21a9","workosUserId":"user_a","email":null,"displayName":null}"#.data(using: .utf8)!
+    let identityBody = self.firstIdentity
     let provider = BackendIdentityProvider(
       client: BackendAPIClient(
         baseURL: URL(string: "https://api.refwatch.test")!,
@@ -193,9 +215,10 @@ final class BackendAPIClientTests: XCTestCase {
     let suiteName = "BackendIdentityProviderTests.\(UUID().uuidString)"
     let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
     defer { defaults.removePersistentDomain(forName: suiteName) }
-    let identityBody = #"{"appUserId":"67d622c8-9976-4e8c-b47b-1883495e21a9","workosUserId":"user_a"}"#.data(using: .utf8)!
+    let identityBody = Data(#"{"appUserId":"67d622c8-9976-4e8c-b47b-1883495e21a9","workosUserId":"user_a"}"#.utf8)
     let online = BackendAPIClient(
-      baseURL: environment.baseURL, tokenProvider: SessionTokenStub(token: "token"),
+      baseURL: environment.baseURL,
+      tokenProvider: SessionTokenStub(token: "token"),
       transport: BackendTransportSpy(status: 200, body: identityBody))
     let provider = BackendIdentityProvider(client: online, environment: environment, defaults: defaults)
     _ = try await provider.authenticatedIdentity(forWorkOSUserId: "user_a", forceRefresh: false)
@@ -206,7 +229,8 @@ final class BackendAPIClientTests: XCTestCase {
     ]
     for other in otherEnvironments {
       let offline = BackendAPIClient(
-        baseURL: other.baseURL, tokenProvider: SessionTokenStub(token: "token"),
+        baseURL: other.baseURL,
+        tokenProvider: SessionTokenStub(token: "token"),
         transport: FailingBackendTransport())
       let otherProvider = BackendIdentityProvider(client: offline, environment: other, defaults: defaults)
       do {
@@ -227,7 +251,8 @@ final class BackendAPIClientTests: XCTestCase {
     defaults.set(try JSONEncoder().encode(account), forKey: environment.identityCacheKey)
     let controller = WorkOSAuthController.previewSignedIn(userId: account.workosUserId)
     let client = BackendAPIClient(
-      baseURL: environment.baseURL, tokenProvider: controller,
+      baseURL: environment.baseURL,
+      tokenProvider: controller,
       transport: BackendTransportSpy(status: 401, body: Data()))
     let resolver = BackendIdentityProvider(client: client, environment: environment, defaults: defaults)
     let state = BackendAuthStateProvider(workOSStateProvider: controller, identityProvider: resolver)
@@ -246,11 +271,14 @@ final class BackendAPIClientTests: XCTestCase {
     let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
     defer { defaults.removePersistentDomain(forName: suiteName) }
     let previous = AuthenticatedIdentity(
-      workosUserId: "user_a", appUserId: "67d622c8-9976-4e8c-b47b-1883495e21a9",
-      email: nil, displayName: nil)
+      workosUserId: "user_a",
+      appUserId: "67d622c8-9976-4e8c-b47b-1883495e21a9",
+      email: nil,
+      displayName: nil)
     defaults.set(try JSONEncoder().encode(previous), forKey: environment.identityCacheKey)
     let client = BackendAPIClient(
-      baseURL: environment.baseURL, tokenProvider: SessionTokenStub(token: "token"),
+      baseURL: environment.baseURL,
+      tokenProvider: SessionTokenStub(token: "token"),
       transport: BackendTransportSpy(status: 403, body: Data()))
     let provider = BackendIdentityProvider(client: client, environment: environment, defaults: defaults)
 
@@ -269,7 +297,8 @@ final class BackendAPIClientTests: XCTestCase {
     let legacy = Data(#"{"appUserId":"67d622c8-9976-4e8c-b47b-1883495e21a9","clerkUserId":"user_a"}"#.utf8)
     defaults.set(legacy, forKey: "RefWatch.backendIdentity.v1")
     let client = BackendAPIClient(
-      baseURL: environment.baseURL, tokenProvider: SessionTokenStub(token: "token"),
+      baseURL: environment.baseURL,
+      tokenProvider: SessionTokenStub(token: "token"),
       transport: FailingBackendTransport())
     let provider = BackendIdentityProvider(client: client, environment: environment, defaults: defaults)
 
@@ -282,7 +311,19 @@ final class BackendAPIClientTests: XCTestCase {
   }
 
   func testReferenceCatalogTeams_usesAuthenticatedBackendContract() async throws {
-    let body = #"[{"id":"5b111111-1111-4111-8111-111111111111","reference_key":"sa-kaizer-chiefs","name":"Kaizer Chiefs","short_name":"CHI","competition_code":"PSL","competition_name":"Premier Soccer League","season_year":2026}]"#.data(using: .utf8)!
+    let body = Data(#"""
+      [
+        {
+          "id": "5b111111-1111-4111-8111-111111111111",
+          "reference_key": "sa-kaizer-chiefs",
+          "name": "Kaizer Chiefs",
+          "short_name": "CHI",
+          "competition_code": "PSL",
+          "competition_name": "Premier Soccer League",
+          "season_year": 2026
+        }
+      ]
+      """#.utf8)
     let transport = BackendTransportSpy(status: 200, body: body)
     let client = makeClient(transport: transport)
 
@@ -301,7 +342,16 @@ final class BackendAPIClientTests: XCTestCase {
   }
 
   func testReferenceCatalogCompetitions_decodesBackendContract() async throws {
-    let body = #"[{"id":"4a111111-1111-4111-8111-111111111111","code":"PSL","name":"Premier Soccer League","season_year":2026}]"#.data(using: .utf8)!
+    let body = Data(#"""
+      [
+        {
+          "id": "4a111111-1111-4111-8111-111111111111",
+          "code": "PSL",
+          "name": "Premier Soccer League",
+          "season_year": 2026
+        }
+      ]
+      """#.utf8)
     let transport = BackendTransportSpy(status: 200, body: body)
 
     let competitions = try await BackendReferenceCatalogService(client: makeClient(transport: transport))

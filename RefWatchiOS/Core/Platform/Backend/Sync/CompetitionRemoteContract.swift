@@ -35,7 +35,7 @@ struct CompetitionRemoteContract {
     let level: String?
     let createdAt: Date
     let updatedAt: Date
-    var deletedAt: Date? = nil
+    var deletedAt: Date?
   }
 
   /// Request structure for creating/updating competitions

@@ -10,91 +10,93 @@ struct PenaltyShootoutView: View {
   @State private var lastKickAt: ContinuousClock.Instant?
 
   var body: some View {
-    let side = matchViewModel.nextPenaltyTeam
-    let turn = matchViewModel.penaltyTurnID
-    let decided = matchViewModel.isPenaltyShootoutDecided
+    let side = self.matchViewModel.nextPenaltyTeam
+    let turn = self.matchViewModel.penaltyTurnID
+    let decided = self.matchViewModel.isPenaltyShootoutDecided
     NavigationStack {
       ScrollView {
-        VStack(alignment: .leading, spacing: theme.spacing.l) {
-          VStack(alignment: .leading, spacing: theme.spacing.s) {
+        VStack(alignment: .leading, spacing: self.theme.spacing.l) {
+          VStack(alignment: .leading, spacing: self.theme.spacing.s) {
             if decided, let winner = matchViewModel.penaltyWinner {
               Label("Shootout complete", systemImage: "flag.checkered")
                 .font(.headline)
                 .foregroundStyle(.secondary)
-              Text(String(format: NSLocalizedString("shootout_winner_format", comment: ""), teamName(winner)))
+              Text(String(format: NSLocalizedString("shootout_winner_format", comment: ""), self.teamName(winner)))
                 .font(.largeTitle.bold())
                 .accessibilityIdentifier("penaltyWinner")
             } else {
-              if matchViewModel.isSuddenDeathActive {
+              if self.matchViewModel.isSuddenDeathActive {
                 Text("shootout_sudden_death").font(.headline).foregroundStyle(.secondary)
               } else {
-                Text("Round \(round(for: side)) of \(matchViewModel.penaltyRoundsVisible)")
+                Text("Round \(self.round(for: side)) of \(self.matchViewModel.penaltyRoundsVisible)")
                   .font(.headline)
                   .foregroundStyle(.secondary)
               }
-              Text("\(teamName(side)) to kick")
+              Text("\(self.teamName(side)) to kick")
                 .font(.largeTitle.bold())
                 .accessibilityIdentifier("penaltyTeamToKick")
             }
           }
           .accessibilityAddTraits(.isHeader)
-          teamCard(.home, highlighted: decided ? matchViewModel.penaltyWinner == .home : side == .home)
-          teamCard(.away, highlighted: decided ? matchViewModel.penaltyWinner == .away : side == .away)
+          self.teamCard(.home, highlighted: decided ? self.matchViewModel.penaltyWinner == .home : side == .home)
+          self.teamCard(.away, highlighted: decided ? self.matchViewModel.penaltyWinner == .away : side == .away)
         }
         .padding()
         .frame(maxWidth: .infinity, alignment: .leading)
       }
       .background(Color(uiColor: .systemGroupedBackground))
       .safeAreaInset(edge: .bottom) {
-        actions(for: side, turn: turn, decided: decided)
+        self.actions(for: side, turn: turn, decided: decided)
       }
       .navigationTitle("shootout_nav_title")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
-          Button("Close") { dismiss() }
+          Button("Close") { self.dismiss() }
         }
         if !decided {
           ToolbarItem(placement: .topBarTrailing) {
             Menu("Penalty Options", systemImage: "ellipsis.circle") {
               Button("Swap Kicking Order", systemImage: "arrow.up.arrow.down") {
-                matchViewModel.swapPenaltyOrder()
+                self.matchViewModel.swapPenaltyOrder()
               }
             }
           }
         }
       }
     }
-    .tint(accent)
+    .tint(self.accent)
   }
 
   private var accent: Color {
-    colorScheme == .light ? theme.colors.accentPrimary : theme.colors.accentSecondary
+    self.colorScheme == .light ? self.theme.colors.accentPrimary : self.theme.colors.accentSecondary
   }
 
   private func teamName(_ side: TeamSide) -> String {
-    side == .home ? matchViewModel.homeTeamDisplayName : matchViewModel.awayTeamDisplayName
+    side == .home ? self.matchViewModel.homeTeamDisplayName : self.matchViewModel.awayTeamDisplayName
   }
 
   private func round(for side: TeamSide) -> Int {
-    1 + (side == .home ? matchViewModel.homePenaltiesTaken : matchViewModel.awayPenaltiesTaken)
+    1 + (side == .home ? self.matchViewModel.homePenaltiesTaken : self.matchViewModel.awayPenaltiesTaken)
   }
 
   private func teamCard(_ side: TeamSide, highlighted: Bool) -> some View {
-    let results = side == .home ? matchViewModel.homePenaltyResults : matchViewModel.awayPenaltyResults
-    let goals = side == .home ? matchViewModel.homePenaltiesScored : matchViewModel.awayPenaltiesScored
-    let count = max(matchViewModel.penaltyRoundsVisible,
-                    matchViewModel.isPenaltyShootoutDecided ? 0 : round(for: matchViewModel.nextPenaltyTeam))
+    let results = side == .home ? self.matchViewModel.homePenaltyResults : self.matchViewModel.awayPenaltyResults
+    let goals = side == .home ? self.matchViewModel.homePenaltiesScored : self.matchViewModel.awayPenaltiesScored
+    let count = max(
+      matchViewModel.penaltyRoundsVisible,
+      self.matchViewModel.isPenaltyShootoutDecided ? 0 : self
+        .round(for: self.matchViewModel.nextPenaltyTeam))
     let shape = RoundedRectangle(cornerRadius: theme.components.cardCornerRadius, style: .continuous)
-    return VStack(alignment: .leading, spacing: theme.spacing.m) {
+    return VStack(alignment: .leading, spacing: self.theme.spacing.m) {
       HStack(alignment: .firstTextBaseline) {
-        Text(teamName(side)).font(.title3.bold())
+        Text(self.teamName(side)).font(.title3.bold())
         Spacer()
         Text("\(goals) / \(results.count)")
           .font(.title3.monospacedDigit().bold())
           .fixedSize()
       }
-      LazyVGrid(columns: [GridItem(.adaptive(minimum: 24), spacing: theme.spacing.s)], alignment: .leading) {
+      LazyVGrid(columns: [GridItem(.adaptive(minimum: 24), spacing: self.theme.spacing.s)], alignment: .leading) {
         ForEach(0..<count, id: \.self) { index in
           if index < results.count {
             let scored = results[index] == .scored
@@ -110,48 +112,48 @@ struct PenaltyShootoutView: View {
     }
     .padding()
     .background(Color(uiColor: .secondarySystemGroupedBackground), in: shape)
-    .overlay(shape.stroke(highlighted ? accent : .clear, lineWidth: 2))
+    .overlay(shape.stroke(highlighted ? self.accent : .clear, lineWidth: 2))
     .accessibilityElement(children: .combine)
-    .accessibilityLabel(Text("\(teamName(side)), \(goals) scored from \(results.count) kicks"))
+    .accessibilityLabel(Text("\(self.teamName(side)), \(goals) scored from \(results.count) kicks"))
   }
 
   private func actions(for side: TeamSide, turn: UUID, decided: Bool) -> some View {
-    VStack(spacing: theme.spacing.s) {
+    VStack(spacing: self.theme.spacing.s) {
       if decided {
         Button {
-          guard !isRepeatTap else { return }
-          matchViewModel.finishDecidedShootout(forTurn: turn)
+          guard !self.isRepeatTap else { return }
+          self.matchViewModel.finishDecidedShootout(forTurn: turn)
         } label: {
           Label("shootout_end_cta", systemImage: "flag.checkered").frame(maxWidth: .infinity)
         }
         .buttonStyle(.borderedProminent)
-        .tint(theme.colors.accentPrimary)
+        .tint(self.theme.colors.accentPrimary)
         .accessibilityIdentifier("endShootoutButton")
       } else {
-        let layout = typeSize.isAccessibilitySize
-          ? AnyLayout(VStackLayout(spacing: theme.spacing.s))
-          : AnyLayout(HStackLayout(spacing: theme.spacing.m))
+        let layout = self.typeSize.isAccessibilitySize
+          ? AnyLayout(VStackLayout(spacing: self.theme.spacing.s))
+          : AnyLayout(HStackLayout(spacing: self.theme.spacing.m))
         layout {
-          Button { record(.scored, side: side, turn: turn) } label: {
+          Button { self.record(.scored, side: side, turn: turn) } label: {
             Label("shootout_score", systemImage: "checkmark.circle.fill").frame(maxWidth: .infinity)
           }
           .buttonStyle(.borderedProminent)
-          .tint(theme.colors.accentPrimary)
-          .accessibilityLabel(Text("Score penalty for \(teamName(side))"))
+          .tint(self.theme.colors.accentPrimary)
+          .accessibilityLabel(Text("Score penalty for \(self.teamName(side))"))
           .accessibilityIdentifier(side == .home ? "homeScorePenaltyBtn" : "awayScorePenaltyBtn")
 
-          Button { record(.missed, side: side, turn: turn) } label: {
+          Button { self.record(.missed, side: side, turn: turn) } label: {
             Label("shootout_miss", systemImage: "xmark.circle.fill").frame(maxWidth: .infinity)
           }
           .buttonStyle(.bordered)
-          .accessibilityLabel(Text("Miss penalty for \(teamName(side))"))
+          .accessibilityLabel(Text("Miss penalty for \(self.teamName(side))"))
           .accessibilityIdentifier(side == .home ? "homeMissPenaltyBtn" : "awayMissPenaltyBtn")
         }
       }
       Button("Undo Last Kick", systemImage: "arrow.uturn.backward") {
-        _ = matchViewModel.undoLastPenaltyAttempt()
+        _ = self.matchViewModel.undoLastPenaltyAttempt()
       }
-      .disabled(matchViewModel.homePenaltiesTaken + matchViewModel.awayPenaltiesTaken == 0)
+      .disabled(self.matchViewModel.homePenaltiesTaken + self.matchViewModel.awayPenaltiesTaken == 0)
       .accessibilityIdentifier("undoPenaltyButton")
     }
     .controlSize(.large)
@@ -166,8 +168,8 @@ struct PenaltyShootoutView: View {
   }
 
   private func record(_ result: PenaltyAttemptDetails.Result, side: TeamSide, turn: UUID) {
-    guard !isRepeatTap, matchViewModel.recordPenaltyAttempt(team: side, result: result, forTurn: turn)
+    guard !self.isRepeatTap, self.matchViewModel.recordPenaltyAttempt(team: side, result: result, forTurn: turn)
     else { return }
-    lastKickAt = .now
+    self.lastKickAt = .now
   }
 }

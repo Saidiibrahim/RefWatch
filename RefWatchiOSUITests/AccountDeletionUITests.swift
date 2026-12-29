@@ -11,7 +11,9 @@ final class AccountDeletionUITests: XCTestCase {
     deleteButton.tap()
     let confirmation = app.alerts["Delete Your Account?"]
     XCTAssertTrue(confirmation.waitForExistence(timeout: 5))
-    let message = confirmation.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Deletion is expected within 7 days."))
+    let message = confirmation.staticTexts.containing(NSPredicate(
+      format: "label CONTAINS %@",
+      "Deletion is expected within 7 days."))
     XCTAssertTrue(message.firstMatch.exists)
     let confirm = confirmation.buttons["Request Account Deletion"]
     confirmation.buttons["Cancel"].tap()

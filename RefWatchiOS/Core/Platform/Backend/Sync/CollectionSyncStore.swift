@@ -21,10 +21,21 @@ protocol CollectionRemoteRow {
 }
 
 extension TeamRemoteContract.RemoteTeam: CollectionRemoteRow {
-  var id: UUID { team.id }
-  var ownerId: UUID { team.ownerId }
-  var updatedAt: Date { team.updatedAt }
-  var deletedAt: Date? { team.deletedAt }
+  var id: UUID {
+    team.id
+  }
+
+  var ownerId: UUID {
+    team.ownerId
+  }
+
+  var updatedAt: Date {
+    team.updatedAt
+  }
+
+  var deletedAt: Date? {
+    team.deletedAt
+  }
 }
 
 extension ScheduleRemoteContract.RemoteScheduledMatch: CollectionRemoteRow {}
@@ -40,7 +51,9 @@ final class CollectionSyncStore<Record: CollectionSyncRecord> {
   let publish: () -> Void
   private let persist: () throws -> Void
   private var cursor = BackendQuery.initialCollectionSyncFloor
-  var updatedAfter: Date { BackendQuery.collectionPullCursor(from: cursor) }
+  var updatedAfter: Date {
+    BackendQuery.collectionPullCursor(from: self.cursor)
+  }
 
   init(
     component: String,
@@ -66,14 +79,14 @@ final class CollectionSyncStore<Record: CollectionSyncRecord> {
   }
 
   func delete(_ ids: Set<UUID>, owner: UUID) throws {
-    try committing {
+    try self.committing {
       for id in ids {
         if let existing = try find(id) {
-          try requireOwner(existing, owner)
-          context.delete(existing)
+          try self.requireOwner(existing, owner)
+          self.context.delete(existing)
         }
-        if try marker(for: id) == nil {
-          context.insert(PendingCollectionDeletion(collection: component, rowID: id))
+        if try self.marker(for: id) == nil {
+          self.context.insert(PendingCollectionDeletion(collection: self.component, rowID: id))
         }
       }
     }
@@ -82,45 +95,50 @@ final class CollectionSyncStore<Record: CollectionSyncRecord> {
   /// The typed store saves its row synchronously. Remove any previous deletion
   /// before that save, so a restart never finds both a re-created row and a delete.
   func upsert(id: UUID, owner: UUID, save: () throws -> Void) throws {
-    if let existing = try find(id) { try requireOwner(existing, owner) }
-    try localChange {
-      if let marker = try marker(for: id) { context.delete(marker) }
+    if let existing = try find(id) {
+      try self.requireOwner(existing, owner)
+    }
+    try self.localChange {
+      if let marker = try marker(for: id) {
+        self.context.delete(marker)
+      }
       try save()
     }
   }
 
-  // Typed stores publish after their own save. A failed operation must not be
-  // committed by a later receipt or merge on this same context.
+  /// Typed stores publish after their own save. A failed operation must not be
+  /// committed by a later receipt or merge on this same context.
   func localChange<Result>(_ save: () throws -> Result) throws -> Result {
     do {
       return try save()
     } catch {
-      context.rollback()
+      self.context.rollback()
       throw error
     }
   }
 
   func confirmDeletion(id: UUID) throws {
     guard let marker = try marker(for: id) else { return }
-    try committing { context.delete(marker) }
+    try self.committing { self.context.delete(marker) }
   }
 
   func confirmUpload(_ record: Record, updatedAt: Date, now: Date) throws {
     if let previous = record.remoteUpdatedAt, updatedAt < previous {
       throw BackendAPIError.invalidResponse
     }
-    try committing {
+    try self.committing {
       record.remoteUpdatedAt = updatedAt
       record.needsRemoteSync = false
       record.lastModifiedAt = now
     }
-    publish()
+    self.publish()
   }
 
   /// Only a committed pull moves the cursor. Keep skipped local intents inside
   /// the replay window until their own writes have been acknowledged.
   func merge<Row: CollectionRemoteRow>(
-    _ rows: [Row], owner: UUID,
+    _ rows: [Row],
+    owner: UUID,
     insert: (Row) throws -> Void,
     update: (Row, Record) throws -> Void) throws
   {
@@ -133,12 +151,14 @@ final class CollectionSyncStore<Record: CollectionSyncRecord> {
     let byID = Dictionary(uniqueKeysWithValues: existing.map { ($0.id, $0) })
     var changed = false
     var firstDeferred: Date?
-    var newest = cursor
-    try committing {
+    var newest = self.cursor
+    try self.committing {
       for row in rows {
         newest = max(newest, row.updatedAt)
         let local = byID[row.id]
-        if let local { try requireOwner(local, owner) }
+        if let local {
+          try self.requireOwner(local, owner)
+        }
         if deletions.contains(row.id) || local?.needsRemoteSync == true {
           firstDeferred = min(firstDeferred ?? row.updatedAt, row.updatedAt)
           continue
@@ -147,7 +167,7 @@ final class CollectionSyncStore<Record: CollectionSyncRecord> {
           guard BackendQuery.shouldApplyCollectionRow(updatedAt: row.updatedAt, over: local.remoteUpdatedAt)
           else { continue }
           if row.deletedAt != nil {
-            context.delete(local)
+            self.context.delete(local)
           } else {
             try update(row, local)
           }
@@ -158,34 +178,38 @@ final class CollectionSyncStore<Record: CollectionSyncRecord> {
         changed = true
       }
     }
-    cursor = max(cursor, min(firstDeferred ?? newest, newest))
-    if changed { publish() }
+    self.cursor = max(self.cursor, min(firstDeferred ?? newest, newest))
+    if changed {
+      self.publish()
+    }
   }
 
   func requireOwner(_ record: Record, _ owner: UUID) throws {
-    guard record.modelContext === context, record.ownerSupabaseId.flatMap(UUID.init(uuidString:)) == owner else {
+    guard record.modelContext === self.context, record.ownerSupabaseId.flatMap(UUID.init(uuidString:)) == owner else {
       throw BackendAPIError.invalidRequest
     }
   }
 
   private func pendingDeletes() throws -> Set<UUID> {
-    let collection = component
+    let collection = self.component
     let descriptor = FetchDescriptor<PendingCollectionDeletion>(
       predicate: #Predicate { $0.collection == collection })
-    return try Set(context.fetch(descriptor).map(\.rowID))
+    return try Set(self.context.fetch(descriptor).map(\.rowID))
   }
 
   private func marker(for id: UUID) throws -> PendingCollectionDeletion? {
-    let key = PendingCollectionDeletion.key(collection: component, rowID: id)
+    let key = PendingCollectionDeletion.key(collection: self.component, rowID: id)
     var descriptor = FetchDescriptor<PendingCollectionDeletion>(predicate: #Predicate { $0.key == key })
     descriptor.fetchLimit = 1
-    return try context.fetch(descriptor).first
+    return try self.context.fetch(descriptor).first
   }
 
   private func committing(_ mutate: () throws -> Void) throws {
-    try localChange {
+    try self.localChange {
       try mutate()
-      if context.hasChanges { try persist() }
+      if self.context.hasChanges {
+        try self.persist()
+      }
     }
   }
 }

@@ -20,7 +20,7 @@ struct MainTabView: View {
     let venueStore: VenueLibraryStoring
     let authController: WorkOSAuthController
     let connectivityController: ConnectivitySyncController?
-    var requestAccountDeletion: (() async throws -> Void)? = nil
+    var requestAccountDeletion: (() async throws -> Void)?
 
     var body: some View {
         TabView(selection: $router.selectedTab) {

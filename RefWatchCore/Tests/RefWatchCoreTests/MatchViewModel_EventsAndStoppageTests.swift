@@ -323,7 +323,8 @@ final class MatchViewModel_EventsAndStoppageTests: XCTestCase {
     func test_beginPenaltiesIfNeeded_cancelsPendingLifecyclePlayback() {
         let lifecycleHaptics = MatchLifecycleHapticsSpy()
         let vm = MatchViewModel(lifecycleHaptics: lifecycleHaptics)
-        vm.currentMatch = Match(duration: 90, numberOfPeriods: 2, halfTimeLength: 15, hasExtraTime: false, hasPenalties: true)
+        vm.currentMatch = Match(
+            duration: 90, numberOfPeriods: 2, halfTimeLength: 15, hasExtraTime: false, hasPenalties: true)
         vm.waitingForPenaltiesStart = true
         vm.isMatchInProgress = true
 
@@ -337,7 +338,8 @@ final class MatchViewModel_EventsAndStoppageTests: XCTestCase {
     func test_endPenaltiesAndProceed_cancelsPendingLifecyclePlayback() {
         let lifecycleHaptics = MatchLifecycleHapticsSpy()
         let vm = MatchViewModel(lifecycleHaptics: lifecycleHaptics)
-        vm.currentMatch = Match(duration: 90, numberOfPeriods: 2, halfTimeLength: 15, hasExtraTime: false, hasPenalties: true)
+        vm.currentMatch = Match(
+            duration: 90, numberOfPeriods: 2, halfTimeLength: 15, hasExtraTime: false, hasPenalties: true)
         vm.waitingForPenaltiesStart = true
         XCTAssertTrue(vm.startPenalties(withFirstKicker: .home))
 

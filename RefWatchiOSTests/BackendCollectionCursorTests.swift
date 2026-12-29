@@ -317,12 +317,21 @@ final class BackendCollectionCursorTests: XCTestCase {
     let diagnostics = SyncDiagnosticsCenter(center: notifications)
     var store = try openStore()
     var repository: BackendMatchHistoryRepository? = BackendMatchHistoryRepository(
-      store: store, authStateProvider: auth, api: remote, backlog: EmptyMatchBacklog(),
+      store: store,
+      authStateProvider: auth,
+      api: remote,
+      backlog: EmptyMatchBacklog(),
       diagnosticsNotifications: notifications)
     let match = Match(homeTeam: "Home", awayTeam: "Away")
     let event = MatchEventRecord(
-      id: UUID(), timestamp: cachedAt, actualTime: cachedAt, matchTime: "0:00",
-      period: 1, eventType: .kickOff, team: nil, details: .general)
+      id: UUID(),
+      timestamp: cachedAt,
+      actualTime: cachedAt,
+      matchTime: "0:00",
+      period: 1,
+      eventType: .kickOff,
+      team: nil,
+      details: .general)
     let snapshot = CompletedMatch(completedAt: cachedAt, match: match, events: [event], ownerId: ownerId.uuidString)
     try XCTUnwrap(repository).save(snapshot)
     try await waitUntil { (try? store.fetchRecord(id: snapshot.id)?.recoveryReason) != nil }
@@ -413,8 +422,13 @@ final class BackendCollectionCursorTests: XCTestCase {
     var store = try openStore()
     let remote = LostReceiptRemote()
     var repository: BackendMatchHistoryRepository? = BackendMatchHistoryRepository(
-      store: store, authStateProvider: auth, api: remote, backlog: EmptyMatchBacklog(),
-      pullInterval: 3_600, initialBackoff: 3_600, maxBackoff: 3_600)
+      store: store,
+      authStateProvider: auth,
+      api: remote,
+      backlog: EmptyMatchBacklog(),
+      pullInterval: 3_600,
+      initialBackoff: 3_600,
+      maxBackoff: 3_600)
     try await waitUntil { remote.ready }
 
     let schedule = UUID(uuidString: "0190F8F4-5914-7B6C-9D6A-469A29F94699")!
@@ -425,16 +439,30 @@ final class BackendCollectionCursorTests: XCTestCase {
     match.awayYellowCards = 1
     match.homeSubs = 2
     let goal = GoalDetails(goalType: .regular, playerNumber: 9, playerName: nil)
-    let card = CardDetails(cardType: .yellow, recipientType: .player, playerNumber: 2,
-                           playerName: nil, officialRole: nil, reason: "Dissent")
+    let card = CardDetails(
+      cardType: .yellow,
+      recipientType: .player,
+      playerNumber: 2,
+      playerName: nil,
+      officialRole: nil,
+      reason: "Dissent")
     let subs = [(7, 14), (8, 15)].map {
       SubstitutionDetails(playerOut: $0.0, playerIn: $0.1, playerOutName: nil, playerInName: nil)
     }
-    func event(_ suffix: Int, _ minute: Int, _ type: MatchEventType, _ side: TeamSide, _ details: EventDetails) -> MatchEventRecord {
+    func event(_ suffix: Int, _ minute: Int, _ type: MatchEventType, _ side: TeamSide, _ details: EventDetails)
+      -> MatchEventRecord
+    {
       let date = start.addingTimeInterval(TimeInterval((minute + (minute > 45 ? 15 : 0)) * 60))
       let id = UUID(uuidString: "0190F8F4-5914-7B6C-9D6A-469A29F9E00\(suffix)")!
-      return MatchEventRecord(id: id, timestamp: date, actualTime: date, matchTime: "\(minute):00",
-                              period: minute > 45 ? 2 : 1, eventType: type, team: side, details: details)
+      return MatchEventRecord(
+        id: id,
+        timestamp: date,
+        actualTime: date,
+        matchTime: "\(minute):00",
+        period: minute > 45 ? 2 : 1,
+        eventType: type,
+        team: side,
+        details: details)
     }
     let events = [
       event(1, 12, .goal(goal), .home, .goal(goal)),
@@ -443,7 +471,9 @@ final class BackendCollectionCursorTests: XCTestCase {
     let snapshot = CompletedMatch(
       id: UUID(uuidString: "0190F8F4-5914-7B6C-9D6A-469A29F9E000")!,
       completedAt: start.addingTimeInterval(105 * 60),
-      match: match, events: events, ownerId: ownerId.uuidString)
+      match: match,
+      events: events,
+      ownerId: ownerId.uuidString)
     try XCTUnwrap(repository).save(snapshot)
     try await waitUntil { remote.uploads.count == 1 }
     XCTAssertNotNil(try store.fetchRecord(id: snapshot.id)?.pendingUpload)
@@ -482,8 +512,12 @@ final class BackendCollectionCursorTests: XCTestCase {
       container: try makeContainer(Schema([CompletedMatchRecord.self])), auth: auth)
     let remote = LostReceiptRemote()
     let repository = BackendMatchHistoryRepository(
-      store: store, authStateProvider: auth, api: remote, backlog: EmptyMatchBacklog(),
-      initialBackoff: 3_600, maxBackoff: 3_600)
+      store: store,
+      authStateProvider: auth,
+      api: remote,
+      backlog: EmptyMatchBacklog(),
+      initialBackoff: 3_600,
+      maxBackoff: 3_600)
     let snapshot = completedMatch(home: "Home", away: "Away")
     try repository.save(snapshot)
     try await waitUntil { remote.uploads.count == 1 }
@@ -508,8 +542,12 @@ final class BackendCollectionCursorTests: XCTestCase {
       container: try makeContainer(Schema([CompletedMatchRecord.self])), auth: auth)
     let remote = LostReceiptRemote()
     let repository = BackendMatchHistoryRepository(
-      store: store, authStateProvider: auth, api: remote, backlog: EmptyMatchBacklog(),
-      initialBackoff: 3_600, maxBackoff: 3_600)
+      store: store,
+      authStateProvider: auth,
+      api: remote,
+      backlog: EmptyMatchBacklog(),
+      initialBackoff: 3_600,
+      maxBackoff: 3_600)
     let snapshot = completedMatch(home: "Home", away: "Away")
     try repository.save(snapshot)
     try await waitUntil { remote.uploads.count == 1 }
@@ -538,8 +576,12 @@ final class BackendCollectionCursorTests: XCTestCase {
     let remote = MatchQueueRemoteSpy()
     remote.waitingForSchedule = true
     let repository = BackendMatchHistoryRepository(
-      store: store, authStateProvider: auth, api: remote, backlog: EmptyMatchBacklog(),
-      initialBackoff: 3_600, maxBackoff: 3_600)
+      store: store,
+      authStateProvider: auth,
+      api: remote,
+      backlog: EmptyMatchBacklog(),
+      initialBackoff: 3_600,
+      maxBackoff: 3_600)
     let schedule = UUID()
     var linked = completedMatch(home: "Scheduled", away: "Away")
     linked.scheduledMatchId = schedule
@@ -569,8 +611,12 @@ final class BackendCollectionCursorTests: XCTestCase {
     remote.loseFirstAcknowledgement = true
     remote.loseFirstDeleteAcknowledgement = true
     var repository: BackendMatchHistoryRepository? = BackendMatchHistoryRepository(
-      store: store, authStateProvider: auth, api: remote, backlog: EmptyMatchBacklog(),
-      initialBackoff: 3_600, maxBackoff: 3_600)
+      store: store,
+      authStateProvider: auth,
+      api: remote,
+      backlog: EmptyMatchBacklog(),
+      initialBackoff: 3_600,
+      maxBackoff: 3_600)
     let deleted = completedMatch(home: "Deleted", away: "Away")
     try XCTUnwrap(repository).save(deleted)
     try await waitUntil { remote.uploads.count == 1 }
@@ -616,9 +662,12 @@ final class BackendCollectionCursorTests: XCTestCase {
     ]]
     let transport = MatchPullHTTPTransport(body: try JSONSerialization.data(withJSONObject: response))
     let client = BackendAPIClient(baseURL: URL(string: "https://example.test")!,
-                                  tokenProvider: MatchPullTokenProvider(), transport: transport)
+                                  tokenProvider: MatchPullTokenProvider(),
+                                  transport: transport)
     let repository = BackendMatchHistoryRepository(
-      store: store, authStateProvider: auth, api: BackendMatchRepositoryAPI(client: client),
+      store: store,
+      authStateProvider: auth,
+      api: BackendMatchRepositoryAPI(client: client),
       backlog: EmptyMatchBacklog())
     try await waitUntil { (try? store.fetchRecord(id: id)) != nil }
     let loaded = try XCTUnwrap(repository.loadAll().first)
@@ -640,7 +689,8 @@ final class BackendCollectionCursorTests: XCTestCase {
     let tombstone = active.merging(["updated_at": deletedDate, "deleted_at": deletedDate]) { _, new in new }
     let transport = JournalCursorHTTPTransport(rows: [active])
     let client = BackendAPIClient(baseURL: URL(string: "https://example.test")!,
-                                  tokenProvider: MatchPullTokenProvider(), transport: transport)
+                                  tokenProvider: MatchPullTokenProvider(),
+                                  transport: transport)
     let repository = BackendJournalRepository(authStateProvider: auth, api: BackendJournalRepositoryAPI(client: client))
     try await waitForJournalEntry(id, matchId: matchId, repository: repository)
     let cachedEntry = try await repository.loadLatest(for: matchId)
@@ -951,7 +1001,9 @@ private final class LostReceiptRemote: MatchRemoteServing {
     return .init(matchId: upload.request.match.id, updatedAt: Date(timeIntervalSince1970: 1_798_516_700.123))
   }
 
-  func fetchMatchBundles(ownerId _: UUID, updatedAfter _: Date?) async throws -> [MatchRemoteContract.RemoteMatchBundle] {
+  func fetchMatchBundles(ownerId _: UUID, updatedAfter _: Date?) async throws
+    -> [MatchRemoteContract.RemoteMatchBundle]
+  {
     ready = true
     return []
   }
@@ -982,7 +1034,9 @@ private final class MatchQueueRemoteSpy: MatchRemoteServing {
     return .init(matchId: upload.request.match.id, updatedAt: Date())
   }
 
-  func fetchMatchBundles(ownerId _: UUID, updatedAfter _: Date?) async throws -> [MatchRemoteContract.RemoteMatchBundle] {
+  func fetchMatchBundles(ownerId _: UUID, updatedAfter _: Date?) async throws
+    -> [MatchRemoteContract.RemoteMatchBundle]
+  {
     fetchCount += 1
     return remoteBundles
   }
@@ -1003,7 +1057,8 @@ private struct MatchPullHTTPTransport: BackendHTTPTransport {
   let body: Data
 
   func data(for request: URLRequest) async throws -> (Data, URLResponse) {
-    let response = HTTPURLResponse(url: try XCTUnwrap(request.url), statusCode: 200, httpVersion: nil, headerFields: nil)
+    let response = HTTPURLResponse(
+      url: try XCTUnwrap(request.url), statusCode: 200, httpVersion: nil, headerFields: nil)
     return (body, try XCTUnwrap(response))
   }
 

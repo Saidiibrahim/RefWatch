@@ -34,7 +34,7 @@ struct VenueRemoteContract {
     let longitude: Double?
     let createdAt: Date
     let updatedAt: Date
-    var deletedAt: Date? = nil
+    var deletedAt: Date?
   }
 
   /// Request structure for creating/updating venues

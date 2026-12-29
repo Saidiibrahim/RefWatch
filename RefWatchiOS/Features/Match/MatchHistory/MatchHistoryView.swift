@@ -44,7 +44,8 @@ struct MatchHistoryView: View {
       self.recoverySection
 
       let data = self.filteredItems
-      if data.isEmpty && self.filteredRecoveryItems.isEmpty && !(self.recoverySessionMatches && self.recoveryUnavailable) {
+      if data.isEmpty, self.filteredRecoveryItems.isEmpty,
+         !(self.recoverySessionMatches && self.recoveryUnavailable) {
         if self.searchText.isEmpty {
           VStack(spacing: 12) {
             ContentUnavailableView(

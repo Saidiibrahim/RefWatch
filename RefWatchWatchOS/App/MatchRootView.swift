@@ -209,7 +209,17 @@ struct MatchRootView: View {
     }
     .onChange(of: self.scenePhase) { _, newPhase in
       MatchAlertInvestigationLogger.timestamped(
-        "matchRoot.scenePhase newPhase=\(self.debugScenePhaseName(newPhase)) lifecycleState=\(String(describing: self.lifecycle.state)) runtimeStatus=\(self.debugRuntimeStatusName(self.backgroundRuntimeController.status)) hasActiveAlert=\(self.lifecycleHaptics.activeAlert != nil) waitingForHalfTimeStart=\(self.matchViewModel.waitingForHalfTimeStart) pendingPeriodBoundaryDecision=\(self.matchViewModel.pendingPeriodBoundaryDecision?.rawValue ?? "none") isPaused=\(self.matchViewModel.isPaused) isMatchInProgress=\(self.matchViewModel.isMatchInProgress)")
+        """
+        matchRoot.scenePhase \
+        newPhase=\(self.debugScenePhaseName(newPhase)) \
+        lifecycleState=\(String(describing: self.lifecycle.state)) \
+        runtimeStatus=\(self.debugRuntimeStatusName(self.backgroundRuntimeController.status)) \
+        hasActiveAlert=\(self.lifecycleHaptics.activeAlert != nil) \
+        waitingForHalfTimeStart=\(self.matchViewModel.waitingForHalfTimeStart) \
+        pendingPeriodBoundaryDecision=\(self.matchViewModel.pendingPeriodBoundaryDecision?.rawValue ?? "none") \
+        isPaused=\(self.matchViewModel.isPaused) \
+        isMatchInProgress=\(self.matchViewModel.isMatchInProgress)
+        """)
       switch newPhase {
       case .active:
         self.aggregateEnvironment.connectivity.flushCompletedMatches()
@@ -229,11 +239,25 @@ struct MatchRootView: View {
     }
     .onChange(of: self.lifecycleHaptics.activeAlert?.id) { oldValue, newValue in
       MatchAlertInvestigationLogger.timestamped(
-        "matchRoot.activeAlert old=\(oldValue?.uuidString ?? "none") new=\(newValue?.uuidString ?? "none") cue=\(self.lifecycleHaptics.activeAlert?.cue.debugName ?? "none") scenePhase=\(self.debugScenePhaseName(self.scenePhase)) lifecycleState=\(String(describing: self.lifecycle.state)) runtimeStatus=\(self.debugRuntimeStatusName(self.backgroundRuntimeController.status))")
+        """
+        matchRoot.activeAlert \
+        old=\(oldValue?.uuidString ?? "none") \
+        new=\(newValue?.uuidString ?? "none") \
+        cue=\(self.lifecycleHaptics.activeAlert?.cue.debugName ?? "none") \
+        scenePhase=\(self.debugScenePhaseName(self.scenePhase)) \
+        lifecycleState=\(String(describing: self.lifecycle.state)) \
+        runtimeStatus=\(self.debugRuntimeStatusName(self.backgroundRuntimeController.status))
+        """)
     }
     .onChange(of: self.backgroundRuntimeController.status) { oldValue, newValue in
       MatchAlertInvestigationLogger.timestamped(
-        "matchRoot.runtimeStatus old=\(self.debugRuntimeStatusName(oldValue)) new=\(self.debugRuntimeStatusName(newValue)) scenePhase=\(self.debugScenePhaseName(self.scenePhase)) hasActiveAlert=\(self.lifecycleHaptics.activeAlert != nil)")
+        """
+        matchRoot.runtimeStatus \
+        old=\(self.debugRuntimeStatusName(oldValue)) \
+        new=\(self.debugRuntimeStatusName(newValue)) \
+        scenePhase=\(self.debugScenePhaseName(self.scenePhase)) \
+        hasActiveAlert=\(self.lifecycleHaptics.activeAlert != nil)
+        """)
     }
     .onOpenURL { url in
       // Deep link from Smart Stack widget

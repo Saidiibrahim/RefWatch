@@ -32,7 +32,7 @@ struct ScheduleRemoteContract {
     let sourceDeviceId: String?
     let createdAt: Date
     let updatedAt: Date
-    var deletedAt: Date? = nil
+    var deletedAt: Date?
   }
 
   struct UpsertRequest: Equatable {

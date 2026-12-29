@@ -69,7 +69,7 @@ public final class MatchViewModel {
   public var waitingForET1Start: Bool = false
   public var waitingForET2Start: Bool = false
   public var waitingForPenaltiesStart: Bool = false
-  public var pendingPeriodBoundaryDecision: PendingPeriodBoundaryDecision? = nil
+  public var pendingPeriodBoundaryDecision: PendingPeriodBoundaryDecision?
   public var isFullTime: Bool = false
   public var matchCompleted: Bool = false
 
@@ -340,7 +340,7 @@ public final class MatchViewModel {
       ? self.librarySavedMatches : []
     let scheduledIDs = Set(visibleScheduled.map(\.id))
     let visibleLocal = self.localSavedMatches.compactMap { local -> Match? in
-      guard (local.ownerID == nil || local.ownerID == ownerID), !scheduledIDs.contains(local.match.id) else {
+      guard local.ownerID == nil || local.ownerID == ownerID, !scheduledIDs.contains(local.match.id) else {
         return nil
       }
       return local.match

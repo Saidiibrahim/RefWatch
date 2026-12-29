@@ -63,8 +63,9 @@ final class AggregateDeltaCoordinator: AggregateDeltaHandling {
         self.snapshotRefreshHandler()
       }
     } catch {
-      self.log.error(
-        "Watch library change failed for \(envelope.entity.rawValue, privacy: .public) (\(envelope.action.rawValue, privacy: .public))")
+      let entity = envelope.entity.rawValue
+      let action = envelope.action.rawValue
+      self.log.error("Watch update failed for \(entity, privacy: .public) (\(action, privacy: .public))")
       self.diagnosticsNotifications.post(
         name: .syncNonrecoverableError,
         object: nil,

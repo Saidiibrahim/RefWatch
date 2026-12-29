@@ -88,7 +88,8 @@ final class TimerManagerTests: XCTestCase {
         var boundaries = 0
         timer.startPeriod(
             match: Match(duration: 4, numberOfPeriods: 2),
-            currentPeriod: 1, onTick: { _ in },
+            currentPeriod: 1,
+            onTick: { _ in },
             onPeriodEnd: { boundaries += 1 })
 
         now.addTimeInterval(2)
@@ -107,7 +108,8 @@ final class TimerManagerTests: XCTestCase {
         var boundaries = 0
         timer.startPeriod(
             match: Match(duration: 4, numberOfPeriods: 2),
-            currentPeriod: 1, onTick: { _ in },
+            currentPeriod: 1,
+            onTick: { _ in },
             onPeriodEnd: { boundaries += 1 })
 
         now.addTimeInterval(2)
@@ -132,7 +134,10 @@ final class TimerManagerTests: XCTestCase {
             isInStoppage: true)
         let match = Match(duration: 120, numberOfPeriods: 2)
         timer.restorePeriod(
-            match: match, currentPeriod: 1, persistenceState: state, isPaused: false,
+            match: match,
+            currentPeriod: 1,
+            persistenceState: state,
+            isPaused: false,
             onTick: { snapshot = $0 },
             onPeriodEnd: { XCTFail("Period has not expired") })
 
@@ -146,7 +151,10 @@ final class TimerManagerTests: XCTestCase {
         XCTAssertEqual(snapshot?.isInStoppage, true)
 
         timer.restorePeriod(
-            match: match, currentPeriod: 1, persistenceState: state, isPaused: true,
+            match: match,
+            currentPeriod: 1,
+            persistenceState: state,
+            isPaused: true,
             onTick: { _ in },
             onPeriodEnd: { XCTFail("Paused period cannot expire via its ticking timer") })
         XCTAssertTrue(timer.hasStandaloneStoppageTimer)
@@ -159,7 +167,8 @@ final class TimerManagerTests: XCTestCase {
         defer { timer.stopAll() }
         let match = Match(duration: 4, numberOfPeriods: 2)
         timer.startPeriod(
-            match: match, currentPeriod: 1,
+            match: match,
+            currentPeriod: 1,
             onTick: { _ in XCTFail("Stopped period emitted a tick") },
             onPeriodEnd: { XCTFail("Stopped period emitted a boundary") })
         now.addTimeInterval(2)
@@ -168,7 +177,8 @@ final class TimerManagerTests: XCTestCase {
 
         var restartedTicks: [TimerManager.Snapshot] = []
         timer.startPeriod(
-            match: match, currentPeriod: 1,
+            match: match,
+            currentPeriod: 1,
             onTick: { restartedTicks.append($0) },
             onPeriodEnd: { XCTFail("Restarted period has not expired") })
         now.addTimeInterval(1)

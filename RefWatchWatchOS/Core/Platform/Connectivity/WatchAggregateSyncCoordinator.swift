@@ -141,7 +141,7 @@ extension WatchAggregateSyncCoordinator {
     }
 
     if let chunk = payload.chunk {
-      guard chunk.count > 0, (0..<chunk.count).contains(chunk.index) else { return }
+      guard chunk.index >= 0, chunk.index < chunk.count else { return }
       if self.currentStatus().lastSnapshotGeneratedAt != payload.generatedAt {
         try self.chunkStore.reset()
       }

@@ -310,7 +310,9 @@ struct MatchSetupView: View {
       Button {
         self.startMatch()
       } label: {
-        Label(self.matchViewModel.hasMatchToResume ? "Resume Current Match" : "Start Match", systemImage: "play.circle.fill")
+        Label(
+          self.matchViewModel.hasMatchToResume ? "Resume Current Match" : "Start Match",
+          systemImage: "play.circle.fill")
           .font(.headline)
           .frame(maxWidth: .infinity, minHeight: 32)
       }

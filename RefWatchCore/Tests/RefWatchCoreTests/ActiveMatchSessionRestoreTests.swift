@@ -180,8 +180,11 @@ final class ActiveMatchSessionRestoreTests: XCTestCase {
     let store = InMemoryActiveMatchSessionStore()
     let vm = self.makeViewModel(store: store)
     vm.currentMatch = Match(
-      duration: 90 * 60, numberOfPeriods: 2, halfTimeLength: 60,
-      hasExtraTime: true, hasPenalties: true)
+      duration: 90 * 60,
+      numberOfPeriods: 2,
+      halfTimeLength: 60,
+      hasExtraTime: true,
+      hasPenalties: true)
     vm.startMatch()
     var boundary = try XCTUnwrap(store.load())
     defer { vm.resetMatch() }
@@ -265,8 +268,11 @@ final class ActiveMatchSessionRestoreTests: XCTestCase {
     let vm = self.makeViewModel(store: InMemoryActiveMatchSessionStore())
     defer { vm.resetMatch() }
     vm.currentMatch = Match(
-      duration: 90 * 60, numberOfPeriods: 2, halfTimeLength: 60,
-      hasExtraTime: true, hasPenalties: true)
+      duration: 90 * 60,
+      numberOfPeriods: 2,
+      halfTimeLength: 60,
+      hasExtraTime: true,
+      hasPenalties: true)
     startSecondHalf(in: vm)
     XCTAssertFalse(vm.currentPeriodEndsMatch)
     vm.endCurrentPeriod()

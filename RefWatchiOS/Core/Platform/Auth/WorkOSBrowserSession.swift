@@ -36,18 +36,19 @@ final class WorkOSBrowserSession: NSObject, ASWebAuthenticationPresentationConte
             }
           }
         }
-        let browser: ASWebAuthenticationSession
-        if #available(iOS 17.4, *) {
-          browser = ASWebAuthenticationSession(
+        let browser = if #available(iOS 17.4, *) {
+          ASWebAuthenticationSession(
             url: authorizationURL, callback: .customScheme(callbackScheme), completionHandler: completion)
         } else {
-          browser = ASWebAuthenticationSession(
+          ASWebAuthenticationSession(
             url: authorizationURL, callbackURLScheme: callbackScheme, completionHandler: completion)
         }
         self.browser = browser
         browser.presentationContextProvider = self
         browser.prefersEphemeralWebBrowserSession = true
-        if !browser.start() { finish(.failure(WorkOSAuthError.signInFailed)) }
+        if !browser.start() {
+          self.finish(.failure(WorkOSAuthError.signInFailed))
+        }
       }
     } onCancel: {
       Task { @MainActor [weak self] in self?.cancel() }
@@ -55,19 +56,19 @@ final class WorkOSBrowserSession: NSObject, ASWebAuthenticationPresentationConte
   }
 
   func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
-    anchor
+    self.anchor
   }
 
   private func cancel() {
     let browser = self.browser
-    finish(.failure(WorkOSAuthError.canceled))
+    self.finish(.failure(WorkOSAuthError.canceled))
     browser?.cancel()
   }
 
   private func finish(_ result: Result<URL, Error>) {
-    let waiting = continuation
-    continuation = nil
-    browser = nil
+    let waiting = self.continuation
+    self.continuation = nil
+    self.browser = nil
     waiting?.resume(with: result)
   }
 }

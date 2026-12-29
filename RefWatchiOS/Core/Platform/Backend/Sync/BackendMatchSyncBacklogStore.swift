@@ -25,11 +25,11 @@ final class BackendMatchSyncBacklogStore: MatchSyncBacklogStoring {
   }
 
   func loadPendingPushMetadata() -> [UUID: MatchSyncPushMetadata] {
-    queue.sync { load() }
+    self.queue.sync { self.load() }
   }
 
   func updatePendingPushMetadata(_ metadata: MatchSyncPushMetadata, for id: UUID) {
-    queue.async {
+    self.queue.async {
       var state = self.load()
       state[id] = metadata
       self.persist(state)
@@ -37,7 +37,7 @@ final class BackendMatchSyncBacklogStore: MatchSyncBacklogStoring {
   }
 
   func removePendingPushMetadata(for id: UUID) {
-    queue.async {
+    self.queue.async {
       var state = self.load()
       guard state.removeValue(forKey: id) != nil else { return }
       self.persist(state)
@@ -46,14 +46,14 @@ final class BackendMatchSyncBacklogStore: MatchSyncBacklogStoring {
 
   private func load() -> [UUID: MatchSyncPushMetadata] {
     guard let data = defaults.data(forKey: key) else { return [:] }
-    return (try? decoder.decode([UUID: MatchSyncPushMetadata].self, from: data)) ?? [:]
+    return (try? self.decoder.decode([UUID: MatchSyncPushMetadata].self, from: data)) ?? [:]
   }
 
   private func persist(_ state: [UUID: MatchSyncPushMetadata]) {
     if state.isEmpty {
-      defaults.removeObject(forKey: key)
+      self.defaults.removeObject(forKey: self.key)
     } else if let data = try? encoder.encode(state) {
-      defaults.set(data, forKey: key)
+      self.defaults.set(data, forKey: self.key)
     }
   }
 }

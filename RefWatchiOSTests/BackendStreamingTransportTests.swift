@@ -11,7 +11,7 @@ final class BackendStreamingTransportTests: XCTestCase {
       do {
         let response = try await transport.stream(for: URLRequest(url: URL(string: "https://sse.refwatch.test")!))
         for try await data in response.bytes {
-          XCTAssertEqual(String(decoding: data, as: UTF8.self), "event: response.output_text.delta\n")
+          XCTAssertEqual(String(data: data, encoding: .utf8), "event: response.output_text.delta\n")
           firstLine.fulfill()
           return
         }
@@ -31,17 +31,19 @@ final class BackendStreamingTransportTests: XCTestCase {
 }
 
 private final class OpenSSEProtocol: URLProtocol, @unchecked Sendable {
-  override class func canInit(with request: URLRequest) -> Bool {
+  override static func canInit(with request: URLRequest) -> Bool {
     request.url?.host == "sse.refwatch.test"
   }
 
-  override class func canonicalRequest(for request: URLRequest) -> URLRequest {
+  override static func canonicalRequest(for request: URLRequest) -> URLRequest {
     request
   }
 
   override func startLoading() {
     let response = HTTPURLResponse(
-      url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1",
+      url: request.url!,
+      statusCode: 200,
+      httpVersion: "HTTP/1.1",
       headerFields: ["Content-Type": "text/event-stream"])!
     client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
     client?.urlProtocol(self, didLoad: Data("event: response.output_text.delta\n".utf8))

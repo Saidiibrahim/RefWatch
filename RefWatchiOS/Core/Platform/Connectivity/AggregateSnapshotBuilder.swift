@@ -88,14 +88,14 @@ struct AggregateSnapshotBuilder {
         if fallbackSize > self.maxPayloadBytes {
           self.log
             .error(
-              "Dropping aggregate item that still exceeds payload limit after splitting. entity=\(String(describing: T.self), privacy: .public)")
+              "Oversized item after split. Dropped \(String(describing: T.self), privacy: .public)")
           return
         }
         current = candidate
       } else {
         self.log
           .error(
-            "Dropping aggregate item that exceeds payload limit on its own. entity=\(String(describing: T.self), privacy: .public)")
+            "Oversized single item. Dropped \(String(describing: T.self), privacy: .public)")
       }
     }
 

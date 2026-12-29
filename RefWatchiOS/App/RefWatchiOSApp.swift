@@ -294,7 +294,10 @@ struct RefWatchiOSApp: App {
 
 @MainActor
 private struct UnavailableIdentityProvider: AuthenticatedIdentityProviding {
-  func authenticatedIdentity(forWorkOSUserId subject: String, forceRefresh: Bool) async throws -> AuthenticatedIdentity {
+  func authenticatedIdentity(
+    forWorkOSUserId subject: String,
+    forceRefresh: Bool
+  ) async throws -> AuthenticatedIdentity {
     throw WorkOSAuthError.authenticationFailed
   }
 }

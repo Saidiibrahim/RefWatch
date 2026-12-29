@@ -10,7 +10,7 @@ final class BackendEnvironmentTests: XCTestCase {
   ]
 
   func testLoad_whenStagingPairIsPresent_keepsTheClientAndEndpointTogether() throws {
-    var configuration = production
+    var configuration = self.production
     configuration["WORKOS_STAGING_CLIENT_ID"] = "client_UnitStaging"
     configuration["BACKEND_STAGING_API_BASE_URL"] = "https://staging.refwatch.test"
 
@@ -25,7 +25,7 @@ final class BackendEnvironmentTests: XCTestCase {
   }
 
   func testLoad_whenOnlyStagingClientIsSet_cannotPairItWithProductionAPI() throws {
-    var configuration = production
+    var configuration = self.production
     configuration["WORKOS_STAGING_CLIENT_ID"] = "client_UnitStaging"
     #if DEBUG
     XCTAssertThrowsError(try BackendEnvironment.load(infoDictionary: configuration, processEnvironment: [:])) {
@@ -40,7 +40,7 @@ final class BackendEnvironmentTests: XCTestCase {
 
   func testLoad_whenCredentialsOrInsecureRemoteURLAreProvided_rejectsConfiguration() {
     for url in ["https://user:password@api.refwatch.test", "http://api.refwatch.test"] {
-      var configuration = production
+      var configuration = self.production
       configuration["BACKEND_API_BASE_URL"] = url
       XCTAssertThrowsError(try BackendEnvironment.load(infoDictionary: configuration, processEnvironment: [:])) {
         XCTAssertEqual($0 as? BackendEnvironment.ConfigurationError, .invalidBaseURL)

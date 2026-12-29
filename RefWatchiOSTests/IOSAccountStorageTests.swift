@@ -8,8 +8,8 @@ final class IOSAccountStorageTests: XCTestCase {
   func testAccountStore_whenSwitchingAccounts_keepsTheirRecordsSeparateAndDurable() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     defer { try? FileManager.default.removeItem(at: root) }
-    let environment = BackendEnvironment(
-      baseURL: URL(string: "https://api.refwatch.test")!, workOSClientId: "client_Test")
+    let environment = try BackendEnvironment(
+      baseURL: XCTUnwrap(URL(string: "https://api.refwatch.test")), workOSClientId: "client_Test")
     let firstOwner = UUID()
     let secondOwner = UUID()
     let firstScope = environment.accountScope(for: firstOwner)

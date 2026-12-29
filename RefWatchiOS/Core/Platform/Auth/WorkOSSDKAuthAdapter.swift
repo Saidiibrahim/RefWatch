@@ -14,7 +14,7 @@ final class WorkOSSDKAuthAdapter: WorkOSAuthAdapting {
     let client = PublicClient(clientID: clientId)
     let sessions = SessionManager(client: client, store: KeychainSessionStore(account: clientId))
     self.sessions = sessions
-    authKit = AuthKitSignIn(
+    self.authKit = AuthKitSignIn(
       client: client,
       redirectUri: Self.callbackURI,
       sessions: sessions,
@@ -24,7 +24,7 @@ final class WorkOSSDKAuthAdapter: WorkOSAuthAdapting {
   func restoreUser() async throws -> WorkOSUserSnapshot? {
     guard case let .signedIn(session) = try await sessions.restore() else { return nil }
     guard let user = session.user else {
-      try await sessions.signOut()
+      try await self.sessions.signOut()
       return nil
     }
     return Self.snapshot(user)
@@ -32,7 +32,7 @@ final class WorkOSSDKAuthAdapter: WorkOSAuthAdapting {
 
   func authorizationURL() async throws -> URL {
     // The SDK defaults to no provider, which cannot start hosted AuthKit.
-    try await authKit.start(options: .init(provider: "authkit"))
+    try await self.authKit.start(options: .init(provider: "authkit"))
   }
 
   func signIn() async throws -> WorkOSUserSnapshot {
@@ -45,9 +45,9 @@ final class WorkOSSDKAuthAdapter: WorkOSAuthAdapting {
     do {
       let callbackURL = try await browser.open(authorizationURL, callbackScheme: Self.callbackScheme)
       try Task.checkCancellation()
-      return try await completeSignIn(callbackURL: callbackURL)
+      return try await self.completeSignIn(callbackURL: callbackURL)
     } catch {
-      try? await authKit.cancel()
+      try? await self.authKit.cancel()
       throw error
     }
   }
@@ -68,12 +68,11 @@ final class WorkOSSDKAuthAdapter: WorkOSAuthAdapting {
     }
     let token: String?
     do {
-      token = try await sessions.accessToken()
+      token = try await self.sessions.accessToken()
     } catch let error as WorkOSError {
       throw Self.authError(for: error)
     }
-    guard let token else { throw WorkOSAuthError.signedOut }
-    guard case let .signedIn(current) = await sessions.state, current.user?.id == subject else {
+    guard let token, case let .signedIn(current) = await sessions.state, current.user?.id == subject else {
       throw WorkOSAuthError.signedOut
     }
     // A concurrent refresh can replace the token, including after a sign-out.
@@ -82,8 +81,8 @@ final class WorkOSSDKAuthAdapter: WorkOSAuthAdapting {
   }
 
   func signOut() async throws {
-    try await authKit.cancel()
-    try await sessions.signOut()
+    try await self.authKit.cancel()
+    try await self.sessions.signOut()
   }
 
   private static func authError(for error: WorkOSError) -> WorkOSAuthError {
