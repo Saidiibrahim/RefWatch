@@ -41,6 +41,12 @@ jobs:
       - run: npm ci
       - name: Verify migrations, API, HTTP parity and the Worker build
         run: npm run check
+      - name: Verify the runtime boundary from a symlinked checkout
+        run: |
+          ln -s "$GITHUB_WORKSPACE/api" "$RUNNER_TEMP/refwatch-api"
+          cd "$RUNNER_TEMP/refwatch-api"
+          test "$PWD" != "$(pwd -P)"
+          node scripts/check-runtime-boundary.mjs
       - name: Prove Node runs without Worker packages
         run: |
           mkdir "$RUNNER_TEMP/worker-only"

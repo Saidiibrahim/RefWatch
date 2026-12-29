@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const api = fileURLToPath(new URL("../", import.meta.url));
-const compiler = fileURLToPath(new URL("../node_modules/.bin/tsc", import.meta.url));
+const api = realpathSync(fileURLToPath(new URL("../", import.meta.url)));
+const compiler = resolve(api, "node_modules/.bin/tsc");
 const files = execFileSync(compiler, ["-p", "tsconfig.shared.json", "--listFilesOnly"], {
   cwd: api,
+  // TypeScript can preserve a symlinked PWD while Node resolves import.meta.url.
+  env: { ...process.env, PWD: api },
   encoding: "utf8",
 }).trim().split(/\r?\n/).map((path) => relative(api, path));
 
