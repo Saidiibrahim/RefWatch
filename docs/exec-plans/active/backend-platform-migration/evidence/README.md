@@ -1,5 +1,7 @@
 # Backend Migration Evidence Index
 
+**Historical evidence · beta.4 at `9241a79`.** The authorizations and operator scripts below belong to the earlier migration. For the WorkOS pilot, follow the [current release and recovery procedure](../../../../references/refwatch-release.md) and [pilot plan](../../backend-simplification/PLAN_backend-simplification.md).
+
 | Acceptance evidence | Status | Artifact |
 | --- | --- | --- |
 | Greenfield cutover authorization | Recorded 2026-07-20. All source identities/application rows and target test state are disposable; no legacy migration is required; ledger escrow/recovery/activation is deferred; destructive rollback and all in-scope provider operations are authorized. Authorization is not execution. | `2026-07-20-greenfield-cutover-authorization.md` |
